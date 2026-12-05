@@ -16,6 +16,11 @@
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d
   RewriteRule ^ - [L]
+
+  # Something that looks like a file but does not exist is a real 404. (An old hashed script that a deploy removed
+  # must not come back as the HTML page: the browser would report a confusing syntax error instead of a clean failure.)
+  RewriteRule \.[A-Za-z0-9]{1,6}$ - [R=404,L]
+
   RewriteRule ^ /index.html [L]
 </IfModule>
 
