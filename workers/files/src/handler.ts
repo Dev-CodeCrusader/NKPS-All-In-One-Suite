@@ -1,0 +1,152 @@
+import { AwsClient } from 'aws4fetch';
+
+export interface Env {
+  SUPABASE_URL: string;
+  SUPABASE_ANON_KEY: string;
+  R2_ACCOUNT_ID: string;
+  R2_ACCESS_KEY_ID: string;
+  R2_SECRET_ACCESS_KEY: string;
+  ALLOWED_ORIGINS?: string;
+}
+
+type FetchLike = (input: Request | string, init?: RequestInit) => Promise<Response>;
+
+type Authorization = {
+  allowed: boolean;
+  reason?: string;
+  bucket?: string;
+  r2_key?: string;
+  storage_tier?: 'hot' | 'archive';
+  mime?: string;
+  size_bytes?: number;
+  ttl_seconds?: number;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DEFAULT_ORIGINS = ['https://suite.nkps.in', 'http://localhost:5173'];
+
+function corsFor(request: Request, env: Env): Record<string, string> {
+  const allowed = (env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const list = allowed.length ? allowed : DEFAULT_ORIGINS;
+  const origin = request.headers.get('Origin');
+  return {
+    'Access-Control-Allow-Origin': origin && list.includes(origin) ? origin : (list[0] ?? ''),
+    'Access-Control-Allow-Headers': 'authorization, content-type',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Max-Age': '3600',
+    Vary: 'Origin',
+  };
+}
+
+function json(body: unknown, status: number, cors: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+}
+
+/** Link lifetime is decided by the database (setting files.signed_url_seconds) and always kept within 60 to 120 s. */
+export function clampTtl(seconds: unknown): number {
+  const n = typeof seconds === 'number' && Number.isFinite(seconds) ? Math.round(seconds) : 90;
+  return Math.max(60, Math.min(120, n));
+}
+
+async function rpc(env: Env, fetchImpl: FetchLike, token: string, fn: string, args: Record<string, unknown>): Promise<Response> {
+  return fetchImpl(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/${fn}`, {
+    method: 'POST',
+    headers: {
+      apikey: env.SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${token}`,      // the USER's token: RLS and permissions decide
+      'Content-Type': 'application/json',
+      'Content-Profile': 'core',
+    },
+    body: JSON.stringify(args),
+  });
+}
+
+function objectUrl(env: Env, bucket: string, key: string): URL {
+  return new URL(`https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${bucket}/${key.split('/').map(encodeURIComponent).join('/')}`);
+}
+
+function awsClient(env: Env): AwsClient {
+  return new AwsClient({ accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY, service: 's3', region: 'auto' });
+}
+
+async function presign(env: Env, method: 'GET' | 'PUT', auth: Authorization, headers: Record<string, string> = {}, extra: Record<string, string> = {}): Promise<string> {
+  const ttl = clampTtl(auth.ttl_seconds);
+  const url = objectUrl(env, auth.bucket as string, auth.r2_key as string);
+  url.searchParams.set('X-Amz-Expires', String(ttl));
+  for (const [k, v] of Object.entries(extra)) url.searchParams.set(k, v);
+  const signed = await awsClient(env).sign(new Request(url, { method, headers }), { aws: { signQuery: true } });
+  return signed.url;
+}
+
+export async function handleRequest(request: Request, env: Env, fetchImpl: FetchLike = fetch): Promise<Response> {
+  const cors = corsFor(request, env);
+  const url = new URL(request.url);
+
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+
+  const route =
+    url.pathname === '/upload-url' ? 'upload' :
+    url.pathname === '/confirm-upload' ? 'confirm' :
+    url.pathname.startsWith('/download-url/') ? 'download' : null;
+  if (!route) return json({ error: 'Not found.' }, 404, cors);
+  if (route === 'download' ? request.method !== 'GET' : request.method !== 'POST') {
+    return json({ error: 'Method not allowed.' }, 405, cors);
+  }
+
+  const bearer = request.headers.get('Authorization') ?? '';
+  const token = bearer.startsWith('Bearer ') ? bearer.slice(7).trim() : '';
+  if (!token) return json({ error: 'Please sign in.' }, 401, cors);
+
+  let fileId = '';
+  if (route === 'download') {
+    fileId = decodeURIComponent(url.pathname.slice('/download-url/'.length));
+  } else {
+    try {
+      const body = (await request.json()) as { fileId?: unknown };
+      fileId = typeof body.fileId === 'string' ? body.fileId : '';
+    } catch {
+      return json({ error: 'Send the file id as JSON.' }, 400, cors);
+    }
+  }
+  if (!UUID.test(fileId)) return json({ error: 'That file id is not valid.' }, 400, cors);
+
+  // Ask the database. Same answer whether the file is missing or merely forbidden.
+  const action = route === 'download' ? 'download' : 'upload';
+  const authRes = await rpc(env, fetchImpl, token, 'authorize_file', { p_file_id: fileId, p_action: action });
+  if (authRes.status === 401) return json({ error: 'Please sign in again.' }, 401, cors);
+  if (!authRes.ok) return json({ error: 'Could not check access. Try again.' }, 502, cors);
+  const auth = (await authRes.json()) as Authorization;
+  if (!auth.allowed || !auth.bucket || !auth.r2_key) {
+    return json({ error: 'You are not allowed to open this file.' }, 403, cors);
+  }
+
+  if (route === 'download') {
+    if (auth.storage_tier === 'archive') {
+      return json({ error: 'This file is in the archive. Retrieval from the archive is not available yet.' }, 409, cors);
+    }
+    const link = await presign(env, 'GET', auth, {}, auth.mime ? { 'response-content-type': auth.mime } : {});
+    return json({ url: link, expiresIn: clampTtl(auth.ttl_seconds) }, 200, cors);
+  }
+
+  if (route === 'upload') {
+    const headers = { 'Content-Type': auth.mime ?? 'application/octet-stream' };
+    const link = await presign(env, 'PUT', auth, headers);
+    return json({ url: link, method: 'PUT', headers, expiresIn: clampTtl(auth.ttl_seconds) }, 200, cors);
+  }
+
+  // confirm: check the real object in R2, then let the database mark the file ready.
+  const head = await awsClient(env).sign(new Request(objectUrl(env, auth.bucket, auth.r2_key), { method: 'HEAD' }));
+  const headRes = await fetchImpl(head);
+  if (headRes.status === 404) return json({ error: 'The upload did not arrive. Please try again.' }, 409, cors);
+  if (!headRes.ok) return json({ error: 'Could not check the upload. Try again.' }, 502, cors);
+  const actual = Number(headRes.headers.get('Content-Length'));
+  if (!Number.isFinite(actual) || actual <= 0) return json({ error: 'Could not read the uploaded size.' }, 502, cors);
+
+  const confirmRes = await rpc(env, fetchImpl, token, 'confirm_file_upload', { p_file_id: fileId, p_actual_size: actual });
+  if (confirmRes.status === 401) return json({ error: 'Please sign in again.' }, 401, cors);
+  if (!confirmRes.ok) return json({ error: 'The uploaded file does not match what was expected.' }, 422, cors);
+  return json({ ok: true, fileId, sizeBytes: actual }, 200, cors);
+}

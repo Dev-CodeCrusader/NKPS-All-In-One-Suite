@@ -1,0 +1,9 @@
+# Cloudflare Worker that hands out short-lived signed R2 links, after the database says yes.
+# Secrets (never commit): wrangler secret put SUPABASE_ANON_KEY / R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY
+name = "nkps-files"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+SUPABASE_URL = "https://YOUR-PROJECT-REF.supabase.co"
+ALLOWED_ORIGINS = "https://suite.nkps.in,http://localhost:5173"

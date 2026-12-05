@@ -1,0 +1,6 @@
+packages:
+  - "apps/web"
+  - "packages/*"
+  - "workers/*"
+  - "services/*"
+  - "supabase/functions/admin-create-user"

@@ -1,0 +1,9 @@
+[
+  {
+    "AllowedOrigins": ["https://suite.nkps.in", "http://localhost:5173"],
+    "AllowedMethods": ["GET", "PUT", "HEAD"],
+    "AllowedHeaders": ["content-type"],
+    "ExposeHeaders": ["etag"],
+    "MaxAgeSeconds": 3600
+  }
+]
