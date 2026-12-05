@@ -3,11 +3,13 @@
 Read this file at the start of every session. It is the standing context for the whole project.
 
 ## 1. What this project is
+
 An internal school management system for **N K PUBLIC SCHOOL** (2 branches: Bhubaneswar and Daspalla; some staff work at both). Used by staff only for now (about 25 users, about 400 student records). Students are NOT users yet. Web app at **suite.nkps.in** (desktop) plus a **native Android app** with every module. Phase 1 modules: Staff Attendance, Academics (Students, Examinations, Question Paper, Results, Performance Report), Print Service, WhatsApp, Email (Hostinger), Letters. More modules will come later, so everything must be modular.
 
 The full plan is in `docs/PLAN.md` (the "Plan & Build Document"). If this file and the plan disagree, ask the user.
 
 ## 2. How to work (every session)
+
 1. Read `docs/PROGRESS.md`, then the milestone file you were given in `docs/milestones/`.
 2. Build ONLY that milestone. Do not start the next one. Do not refactor unrelated code.
 3. Write a short plan (files to create, tables, screens) before coding. Then build in small steps, committing often (`feat(M3): ...`).
@@ -16,6 +18,7 @@ The full plan is in `docs/PLAN.md` (the "Plan & Build Document"). If this file a
 6. Finish by updating `docs/PROGRESS.md` (done, pending, decisions, how to test, known issues).
 
 ## 3. Hard rules
+
 - **Free only.** Never add a paid service or a dependency that needs a paid plan. If a free limit blocks you, stop and tell the user.
 - **No hard-coded school data.** Shift times, thresholds, geofence radius, classes, grading, sensitive-field list, printers, phone numbers, template text all live in the database/settings and are edited by IT Admin in the portal.
 - **Security in the database.** Row Level Security on every table. The client is never trusted. Sensitive student data is hidden from everyone except IT Admin and users with `students.sensitive.view`.
@@ -29,18 +32,20 @@ The full plan is in `docs/PLAN.md` (the "Plan & Build Document"). If this file a
 - The Super Admin role is stored as `super_admin` but displayed everywhere as **"IT Admin"**.
 
 ## 4. Stack
-| Area | Choice |
-|---|---|
-| Web app | React + TypeScript (strict) + Vite + Tailwind, React Router, TanStack Query, installable PWA |
-| Android app | Kotlin + Jetpack Compose, supabase-kt, Room, WorkManager, Geofencing API, FCM |
-| Backend | Supabase: PostgreSQL (schema per module), Auth, RLS, Realtime, Edge Functions, pg_cron |
-| Files | Cloudflare R2 (hot), Backblaze B2 (archive and backups), signed links via Cloudflare Worker |
-| School agent | Node.js + TypeScript Windows service (print, PDF rendering, WhatsApp) |
+
+| Area         | Choice                                                                                                      |
+| ------------ | ----------------------------------------------------------------------------------------------------------- |
+| Web app      | React + TypeScript (strict) + Vite + Tailwind, React Router, TanStack Query, installable PWA                |
+| Android app  | Kotlin + Jetpack Compose, supabase-kt, Room, WorkManager, Geofencing API, FCM                               |
+| Backend      | Supabase: PostgreSQL (schema per module), Auth, RLS, Realtime, Edge Functions, pg_cron                      |
+| Files        | Cloudflare R2 (hot), Backblaze B2 (archive and backups), signed links via Cloudflare Worker                 |
+| School agent | Node.js + TypeScript Windows service (print, PDF rendering, WhatsApp)                                       |
 | Mail service | Portable TypeScript (imapflow + nodemailer) with runners for Hostinger Node.js, Supabase Edge, or a free VM |
-| Web hosting | Static build uploaded to Hostinger shared hosting at suite.nkps.in |
-| Push | Firebase Cloud Messaging only |
+| Web hosting  | Static build uploaded to Hostinger shared hosting at suite.nkps.in                                          |
+| Push         | Firebase Cloud Messaging only                                                                               |
 
 ## 5. Repo layout
+
 ```
 apps/web/            React web app and PWA
 apps/android/        Kotlin Android app
@@ -53,9 +58,11 @@ supabase/functions/  Edge Functions
 supabase/tests/      SQL/RLS tests
 docs/                PLAN.md, PROGRESS.md, DEPLOY.md, milestones/
 ```
+
 Module code lives in its own folder (`apps/web/src/modules/<key>`) exporting `{ key, routes, menu, permissions }`. New modules must plug in without editing other modules.
 
 ## 6. Conventions
+
 - DB: snake_case; uuid primary keys; `created_at`, `updated_at`, `created_by`, `deleted_at`; schema per module (`core`, `attendance`, `academics`, `exams`, `print`, `messaging`, `mail`, `letters`). Enums as Postgres enums or check constraints; mirror them in `packages/shared`.
 - Permission keys: `<module>.<resource>.<action>` (for example `exams.paper.approve`). Roles are bundles of keys. Per-user grants and optional expiry are supported.
 - Business rules that must behave the same on web and Android live in the database (functions, constraints) or Edge Functions, not in screens.
@@ -64,6 +71,7 @@ Module code lives in its own folder (`apps/web/src/modules/<key>`) exporting `{ 
 - Dates and times: store UTC (`timestamptz`), display in the branch timezone (default `Asia/Kolkata`).
 
 ## 7. Definition of done (every milestone)
+
 - Acceptance criteria in the milestone file all pass.
 - Migrations apply cleanly on an empty database; RLS enabled on all new tables; RLS tests added.
 - Lint, typecheck and tests pass in CI.
@@ -71,6 +79,7 @@ Module code lives in its own folder (`apps/web/src/modules/<key>`) exporting `{ 
 - `docs/PROGRESS.md` updated. No secrets committed.
 
 ## 8. Known constraints to respect
+
 - WhatsApp uses the unofficial Baileys library: dedicated number, opt-in only, rate limits, instant kill switch, fallback to in-app notifications.
 - Hostinger cron jobs stop after 30 minutes and always-running workers are not supported on the hosting plan, so the mail service runs as short sync runs, and WhatsApp runs on a school computer.
 - Supabase free projects pause after about a week of inactivity: keep the daily keep-alive job.

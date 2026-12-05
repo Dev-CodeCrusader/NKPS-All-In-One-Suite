@@ -12,4 +12,6 @@ const missing = [
 
 export const env = raw;
 /** Set when the app was built without its settings; main.tsx shows a clear screen instead of a blank page. */
-export const configError = missing.length ? `Missing settings: ${missing.join(', ')}. See docs/DEPLOY.md.` : null;
+export const configError = missing.length
+  ? `Missing settings: ${missing.join(', ')}. See docs/DEPLOY.md.`
+  : null;

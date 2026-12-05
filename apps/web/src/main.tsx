@@ -14,12 +14,23 @@ const queryClient = new QueryClient({
 
 const root = createRoot(document.getElementById('root')!);
 if (configError) {
-  root.render(<div className="p-6 text-red-800"><h1 className="text-lg font-semibold">The app is not set up yet</h1><p>{configError}</p></div>);
+  root.render(
+    <div className="p-6 text-red-800">
+      <h1 className="text-lg font-semibold">The app is not set up yet</h1>
+      <p>{configError}</p>
+    </div>,
+  );
 } else {
   root.render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
-        <AuthProvider><AccessProvider><BranchProvider><App /></BranchProvider></AccessProvider></AuthProvider>
+        <AuthProvider>
+          <AccessProvider>
+            <BranchProvider>
+              <App />
+            </BranchProvider>
+          </AccessProvider>
+        </AuthProvider>
       </QueryClientProvider>
     </StrictMode>,
   );

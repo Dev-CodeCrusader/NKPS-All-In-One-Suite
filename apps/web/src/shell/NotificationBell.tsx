@@ -13,15 +13,27 @@ export function timeAgo(iso: string, now = Date.now()): string {
   return new Date(iso).toLocaleDateString();
 }
 
-export function NotificationList({ items, onOpen }: { items: NotificationRow[]; onOpen: (n: NotificationRow) => void }) {
+export function NotificationList({
+  items,
+  onOpen,
+}: {
+  items: NotificationRow[];
+  onOpen: (n: NotificationRow) => void;
+}) {
   if (items.length === 0) return <p className="p-4 text-sm text-slate-500">No notifications yet.</p>;
   return (
     <ul className="max-h-96 divide-y divide-slate-100 overflow-y-auto">
       {items.map((n) => (
         <li key={n.id}>
-          <button type="button" onClick={() => onOpen(n)} className="block w-full px-4 py-3 text-left hover:bg-slate-50">
+          <button
+            type="button"
+            onClick={() => onOpen(n)}
+            className="block w-full px-4 py-3 text-left hover:bg-slate-50"
+          >
             <span className="flex items-start gap-2">
-              {!n.read_at && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand-600" aria-label="Unread" />}
+              {!n.read_at && (
+                <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand-600" aria-label="Unread" />
+              )}
               <span className="min-w-0">
                 <span className="block text-sm font-semibold text-slate-900">{n.title}</span>
                 {n.body && <span className="block text-sm text-slate-600">{n.body}</span>}
@@ -47,8 +59,13 @@ export function NotificationBell() {
     queryKey: ['notifications', staffId],
     enabled: !!staffId,
     queryFn: async () => {
-      const { data, error } = await core().from('notifications').select('*').eq('channel', 'in_app').is('deleted_at', null)
-        .order('created_at', { ascending: false }).limit(20);
+      const { data, error } = await core()
+        .from('notifications')
+        .select('*')
+        .eq('channel', 'in_app')
+        .is('deleted_at', null)
+        .order('created_at', { ascending: false })
+        .limit(20);
       if (error) throw error;
       return (data ?? []) as NotificationRow[];
     },
@@ -59,15 +76,24 @@ export function NotificationBell() {
     if (!staffId) return;
     const channel = supabase
       .channel(`notifications-${staffId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'core', table: 'notifications', filter: `staff_id=eq.${staffId}` },
-        () => { void queryClient.invalidateQueries({ queryKey: ['notifications', staffId] }); })
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'core', table: 'notifications', filter: `staff_id=eq.${staffId}` },
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['notifications', staffId] });
+        },
+      )
       .subscribe();
-    return () => { void supabase.removeChannel(channel); };
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   }, [staffId, queryClient]);
 
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    const close = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
     document.addEventListener('mousedown', close);
     return () => document.removeEventListener('mousedown', close);
   }, [open]);
@@ -82,13 +108,31 @@ export function NotificationBell() {
 
   return (
     <div ref={box} className="relative">
-      <button type="button" aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'} aria-expanded={open}
-        onClick={() => setOpen((v) => !v)} className="relative -m-1 rounded-md p-2.5 text-white hover:bg-white/10">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+      <button
+        type="button"
+        aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="relative -m-1 rounded-md p-2.5 text-white hover:bg-white/10"
+      >
+        <svg
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden
+        >
+          <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+          <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
         </svg>
         {unread > 0 && (
-          <span className="absolute right-0 top-0 min-w-[1.25rem] rounded-full bg-amber-400 px-1 text-center text-xs font-bold text-slate-900">{unread > 9 ? '9+' : unread}</span>
+          <span className="absolute right-0 top-0 min-w-[1.25rem] rounded-full bg-amber-400 px-1 text-center text-xs font-bold text-slate-900">
+            {unread > 9 ? '9+' : unread}
+          </span>
         )}
       </button>
       {open && (
@@ -96,11 +140,23 @@ export function NotificationBell() {
           <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
             <span className="text-sm font-semibold">Notifications</span>
             {unread > 0 && (
-              <button type="button" className="text-sm font-semibold text-brand-700 hover:underline"
-                onClick={() => void markRead(data.filter((n) => !n.read_at).map((n) => n.id))}>Mark all read</button>
+              <button
+                type="button"
+                className="text-sm font-semibold text-brand-700 hover:underline"
+                onClick={() => void markRead(data.filter((n) => !n.read_at).map((n) => n.id))}
+              >
+                Mark all read
+              </button>
             )}
           </div>
-          <NotificationList items={data} onOpen={(n) => { void markRead(n.read_at ? [] : [n.id]); setOpen(false); if (n.link) navigate(n.link); }} />
+          <NotificationList
+            items={data}
+            onOpen={(n) => {
+              void markRead(n.read_at ? [] : [n.id]);
+              setOpen(false);
+              if (n.link) navigate(n.link);
+            }}
+          />
         </div>
       )}
     </div>

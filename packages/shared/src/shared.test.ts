@@ -2,23 +2,43 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  PERMISSION_KEYS, PERMISSION_KEY_PATTERN, ROLE_KEYS, MODULE_KEYS, roleLabel, primaryRoleLabel, can,
-  fitWithin, quotaLevel, formatBytes, type MyAccess,
+  PERMISSION_KEYS,
+  PERMISSION_KEY_PATTERN,
+  ROLE_KEYS,
+  MODULE_KEYS,
+  roleLabel,
+  primaryRoleLabel,
+  can,
+  fitWithin,
+  quotaLevel,
+  formatBytes,
+  type MyAccess,
 } from './index';
 
-const seed = readFileSync(resolve(__dirname, '../../../supabase/migrations/0006_seed_reference_data.sql'), 'utf8');
+const seed = readFileSync(
+  resolve(__dirname, '../../../supabase/migrations/0006_seed_reference_data.sql'),
+  'utf8',
+);
 
 describe('shared stays in step with the SQL seed', () => {
   it('has exactly the permission keys the database seeds', () => {
-    const block = seed.slice(seed.indexOf('insert into core.permissions'), seed.indexOf('-- Role -> permission bundles'));
+    const block = seed.slice(
+      seed.indexOf('insert into core.permissions'),
+      seed.indexOf('-- Role -> permission bundles'),
+    );
     const sqlKeys = [...block.matchAll(/^\s+\('([a-z_.]+)',\s+'[a-z]+',/gm)].map((m) => m[1]).sort();
     expect(sqlKeys.length).toBeGreaterThan(50);
     expect([...PERMISSION_KEYS].sort()).toEqual(sqlKeys);
   });
   it('has exactly the roles and modules the database seeds', () => {
-    const roles = [...seed.matchAll(/^\s+\('([a-z_]+)',\s+'[A-Za-z ]+',\s+'[^']*',\s+'(?:global|branch)'/gm)].map((m) => m[1]);
+    const roles = [
+      ...seed.matchAll(/^\s+\('([a-z_]+)',\s+'[A-Za-z ]+',\s+'[^']*',\s+'(?:global|branch)'/gm),
+    ].map((m) => m[1]);
     expect([...ROLE_KEYS].sort()).toEqual([...roles].sort());
-    const modBlock = seed.slice(seed.indexOf('insert into core.modules'), seed.indexOf('insert into core.notification_channels'));
+    const modBlock = seed.slice(
+      seed.indexOf('insert into core.modules'),
+      seed.indexOf('insert into core.notification_channels'),
+    );
     const mods = [...modBlock.matchAll(/^\s+\('([a-z_]+)',/gm)].map((m) => m[1]);
     expect([...MODULE_KEYS].sort()).toEqual([...mods].sort());
   });
@@ -40,7 +60,9 @@ describe('role labels', () => {
 
 const access = (over: Partial<MyAccess> = {}): MyAccess => ({
   staff: { id: 's1', full_name: 'A', email: 'a@x', must_change_password: false },
-  is_it_admin: false, is_chairman: false, is_global: false,
+  is_it_admin: false,
+  is_chairman: false,
+  is_global: false,
   roles: [{ branch_id: 'b1', role_key: 'teacher', display_name: 'Teacher' }],
   branches: [{ id: 'b1', name: 'One', code: 'B1', timezone: 'Asia/Kolkata' }],
   permissions: { b1: ['exams.exam.view'], b2: ['exams.result.enter'] },
@@ -55,10 +77,12 @@ describe('can() and primaryRoleLabel()', () => {
     expect(can(null, 'x')).toBe(false);
   });
   it('picks the strongest role as the label', () => {
-    const a = access({ roles: [
-      { branch_id: 'b1', role_key: 'teacher', display_name: 'Teacher' },
-      { branch_id: 'b2', role_key: 'super_admin', display_name: 'IT Admin' },
-    ] });
+    const a = access({
+      roles: [
+        { branch_id: 'b1', role_key: 'teacher', display_name: 'Teacher' },
+        { branch_id: 'b2', role_key: 'super_admin', display_name: 'IT Admin' },
+      ],
+    });
     expect(primaryRoleLabel(a)).toBe('IT Admin');
   });
 });

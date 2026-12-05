@@ -13,7 +13,10 @@ export function useEnabledModules() {
     queryKey: ['enabled-modules', access?.staff.id],
     enabled: !!access,
     queryFn: async () => {
-      const { data, error } = await core().from('branch_modules').select('branch_id, enabled, modules(key)').is('deleted_at', null);
+      const { data, error } = await core()
+        .from('branch_modules')
+        .select('branch_id, enabled, modules(key)')
+        .is('deleted_at', null);
       if (error) throw error;
       return (data ?? []) as unknown as Row[];
     },

@@ -2,7 +2,11 @@ import type { MyAccess } from './types';
 import { roleLabel } from './roles';
 
 /** UI-only permission check. `branchId` null means "in at least one branch". Never a security boundary. */
-export function can(access: MyAccess | null | undefined, key: string, branchId: string | null = null): boolean {
+export function can(
+  access: MyAccess | null | undefined,
+  key: string,
+  branchId: string | null = null,
+): boolean {
   if (!access) return false;
   if (branchId) return access.permissions[branchId]?.includes(key) ?? false;
   return Object.values(access.permissions).some((keys) => keys.includes(key));

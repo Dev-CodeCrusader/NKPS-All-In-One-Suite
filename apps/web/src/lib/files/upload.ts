@@ -3,9 +3,17 @@ import { UserFacingError } from '../errors';
 import { planCompression, type CompressionPlan } from './compress';
 
 export type RegisterArgs = {
-  p_bucket: Bucket; p_branch_id: string; p_kind: string; p_mime: string; p_name: string;
-  p_size_bytes: number; p_original_size_bytes: number; p_sha256: string;
-  p_module: string | null; p_retention_rule: string | null; p_thumb_of: string | null;
+  p_bucket: Bucket;
+  p_branch_id: string;
+  p_kind: string;
+  p_mime: string;
+  p_name: string;
+  p_size_bytes: number;
+  p_original_size_bytes: number;
+  p_sha256: string;
+  p_module: string | null;
+  p_retention_rule: string | null;
+  p_thumb_of: string | null;
 };
 export type UploadTarget = { url: string; method: 'PUT'; headers: Record<string, string> };
 
@@ -43,13 +51,27 @@ export type UploadResult = {
  */
 export function createUploader(deps: UploadDeps) {
   async function uploadBlob(
-    blob: Blob, originalSize: number, name: string, kind: string, branchId: string, opts: UploadOptions, thumbOf: string | null,
+    blob: Blob,
+    originalSize: number,
+    name: string,
+    kind: string,
+    branchId: string,
+    opts: UploadOptions,
+    thumbOf: string | null,
   ): Promise<{ fileId: string; duplicate: boolean }> {
     const mime = blob.type || 'application/octet-stream';
     const registered = await deps.register({
-      p_bucket: opts.bucket, p_branch_id: branchId, p_kind: kind, p_mime: mime, p_name: name,
-      p_size_bytes: blob.size, p_original_size_bytes: originalSize, p_sha256: await deps.sha256(blob),
-      p_module: opts.module ?? null, p_retention_rule: opts.retentionRule ?? null, p_thumb_of: thumbOf,
+      p_bucket: opts.bucket,
+      p_branch_id: branchId,
+      p_kind: kind,
+      p_mime: mime,
+      p_name: name,
+      p_size_bytes: blob.size,
+      p_original_size_bytes: originalSize,
+      p_sha256: await deps.sha256(blob),
+      p_module: opts.module ?? null,
+      p_retention_rule: opts.retentionRule ?? null,
+      p_thumb_of: thumbOf,
     });
     if (registered.duplicate) return { fileId: registered.file_id, duplicate: true };
     try {
@@ -70,7 +92,9 @@ export function createUploader(deps: UploadDeps) {
     const plan = planCompression(opts.kind, file.type, limits);
     const blob = plan ? await deps.compress(file, plan) : file;
     if (blob.size > limits.maxBytes) {
-      throw new UserFacingError(`This file is too large (${formatBytes(blob.size)}). The limit is ${formatBytes(limits.maxBytes)}.`);
+      throw new UserFacingError(
+        `This file is too large (${formatBytes(blob.size)}). The limit is ${formatBytes(limits.maxBytes)}.`,
+      );
     }
 
     const main = await uploadBlob(blob, file.size, file.name, opts.kind, branchId, opts, null);
@@ -79,9 +103,17 @@ export function createUploader(deps: UploadDeps) {
       const thumbPlan = planCompression('photo_thumb', file.type, limits);
       if (thumbPlan) {
         const thumb = await deps.compress(file, thumbPlan);
-        thumbFileId = (await uploadBlob(thumb, file.size, `thumb-${file.name}`, 'photo_thumb', branchId, opts, main.fileId)).fileId;
+        thumbFileId = (
+          await uploadBlob(thumb, file.size, `thumb-${file.name}`, 'photo_thumb', branchId, opts, main.fileId)
+        ).fileId;
       }
     }
-    return { fileId: main.fileId, duplicate: main.duplicate, thumbFileId, sizeBytes: blob.size, originalSizeBytes: file.size };
+    return {
+      fileId: main.fileId,
+      duplicate: main.duplicate,
+      thumbFileId,
+      sizeBytes: blob.size,
+      originalSizeBytes: file.size,
+    };
   };
 }

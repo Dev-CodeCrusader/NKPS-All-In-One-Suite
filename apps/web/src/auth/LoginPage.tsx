@@ -21,7 +21,11 @@ export function LoginPage() {
     const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
     setBusy(false);
     if (error) {
-      setError(/network|fetch/i.test(error.message) ? 'Can’t reach the server. Check your internet connection.' : 'The email or password is not right.');
+      setError(
+        /network|fetch/i.test(error.message)
+          ? 'Can’t reach the server. Check your internet connection.'
+          : 'The email or password is not right.',
+      );
     }
   }
 
@@ -35,12 +39,28 @@ export function LoginPage() {
         </div>
         {error && <Notice kind="error">{error}</Notice>}
         <Field label="Email">
-          <input className={inputCls} type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input
+            className={inputCls}
+            type="email"
+            autoComplete="username"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
         </Field>
         <Field label="Password">
-          <input className={inputCls} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <input
+            className={inputCls}
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
         </Field>
-        <Button type="submit" className="w-full" loading={busy}>Sign in</Button>
+        <Button type="submit" className="w-full" loading={busy}>
+          Sign in
+        </Button>
         <p className="text-center text-xs text-slate-500">No account? IT Admin creates logins for staff.</p>
       </form>
     </div>

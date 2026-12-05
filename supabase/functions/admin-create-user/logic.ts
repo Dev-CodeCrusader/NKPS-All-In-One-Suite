@@ -29,20 +29,24 @@ function str(v: unknown): string | undefined {
 }
 
 export function validateInput(body: unknown): Validation {
-  if (typeof body !== 'object' || body === null) return { ok: false, error: 'Send the staff details as JSON.' };
+  if (typeof body !== 'object' || body === null)
+    return { ok: false, error: 'Send the staff details as JSON.' };
   const b = body as Record<string, unknown>;
 
   const email = str(b.email)?.toLowerCase();
-  if (!email || !EMAIL.test(email) || email.length > 200) return { ok: false, error: 'Enter a valid email address.' };
+  if (!email || !EMAIL.test(email) || email.length > 200)
+    return { ok: false, error: 'Enter a valid email address.' };
 
   const full_name = str(b.full_name);
-  if (!full_name || full_name.length > 120) return { ok: false, error: 'Enter the full name (up to 120 characters).' };
+  if (!full_name || full_name.length > 120)
+    return { ok: false, error: 'Enter the full name (up to 120 characters).' };
 
   const phone = str(b.phone) || undefined;
   if (phone && !PHONE.test(phone)) return { ok: false, error: 'Enter a valid phone number.' };
 
   const employee_code = str(b.employee_code) || undefined;
-  if (employee_code && employee_code.length > 40) return { ok: false, error: 'The employee code is too long.' };
+  if (employee_code && employee_code.length > 40)
+    return { ok: false, error: 'The employee code is too long.' };
 
   if (!Array.isArray(b.assignments) || b.assignments.length < 1 || b.assignments.length > 10) {
     return { ok: false, error: 'Add at least one branch and role.' };
@@ -50,12 +54,15 @@ export function validateInput(body: unknown): Validation {
   const seen = new Set<string>();
   const assignments: AssignmentInput[] = [];
   for (const raw of b.assignments) {
-    if (typeof raw !== 'object' || raw === null) return { ok: false, error: 'Each assignment needs a branch and a role.' };
+    if (typeof raw !== 'object' || raw === null)
+      return { ok: false, error: 'Each assignment needs a branch and a role.' };
     const a = raw as Record<string, unknown>;
     const branch_id = str(a.branch_id);
     const role_key = str(a.role_key);
-    if (!branch_id || !UUID.test(branch_id)) return { ok: false, error: 'Choose a branch for every assignment.' };
-    if (!role_key || !ROLE_KEY.test(role_key)) return { ok: false, error: 'Choose a role for every assignment.' };
+    if (!branch_id || !UUID.test(branch_id))
+      return { ok: false, error: 'Choose a branch for every assignment.' };
+    if (!role_key || !ROLE_KEY.test(role_key))
+      return { ok: false, error: 'Choose a role for every assignment.' };
     const dedupe = `${branch_id}:${role_key}`;
     if (seen.has(dedupe)) return { ok: false, error: 'The same branch and role is listed twice.' };
     seen.add(dedupe);
@@ -65,7 +72,8 @@ export function validateInput(body: unknown): Validation {
     if ((active_from && !DATE.test(active_from)) || (active_to && !DATE.test(active_to))) {
       return { ok: false, error: 'Dates must look like 2026-04-01.' };
     }
-    if (active_from && active_to && active_to < active_from) return { ok: false, error: 'The end date is before the start date.' };
+    if (active_from && active_to && active_to < active_from)
+      return { ok: false, error: 'The end date is before the start date.' };
     const designation = str(a.designation) || undefined;
     if (designation && designation.length > 80) return { ok: false, error: 'The designation is too long.' };
     assignments.push({ branch_id: branch_id.toLowerCase(), role_key, designation, active_from, active_to });
@@ -111,7 +119,7 @@ export function generateTempPassword(length = 14, random: RandomBytes = defaultR
 export const ALLOWED_ORIGINS_DEFAULT = ['https://suite.nkps.in', 'http://localhost:5173'];
 
 export function corsHeaders(origin: string | null, allowed: string[]): Record<string, string> {
-  const ok = origin && allowed.includes(origin) ? origin : allowed[0] ?? '';
+  const ok = origin && allowed.includes(origin) ? origin : (allowed[0] ?? '');
   return {
     'Access-Control-Allow-Origin': ok,
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',

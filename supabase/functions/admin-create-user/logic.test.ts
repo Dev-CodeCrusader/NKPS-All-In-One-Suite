@@ -29,12 +29,32 @@ describe('validateInput', () => {
     ['empty name', { ...good, full_name: '   ' }],
     ['bad phone', { ...good, phone: 'call me' }],
     ['no assignments', { ...good, assignments: [] }],
-    ['too many assignments', { ...good, assignments: Array.from({ length: 11 }, (_, i) => ({ branch_id: B1, role_key: `r${i}x` })) }],
+    [
+      'too many assignments',
+      { ...good, assignments: Array.from({ length: 11 }, (_, i) => ({ branch_id: B1, role_key: `r${i}x` })) },
+    ],
     ['bad branch id', { ...good, assignments: [{ branch_id: 'abc', role_key: 'teacher' }] }],
     ['bad role key', { ...good, assignments: [{ branch_id: B1, role_key: 'Teacher!' }] }],
-    ['duplicate branch+role', { ...good, assignments: [{ branch_id: B1, role_key: 'teacher' }, { branch_id: B1, role_key: 'teacher' }] }],
+    [
+      'duplicate branch+role',
+      {
+        ...good,
+        assignments: [
+          { branch_id: B1, role_key: 'teacher' },
+          { branch_id: B1, role_key: 'teacher' },
+        ],
+      },
+    ],
     ['bad date', { ...good, assignments: [{ branch_id: B1, role_key: 'teacher', active_from: '1 April' }] }],
-    ['end before start', { ...good, assignments: [{ branch_id: B1, role_key: 'teacher', active_from: '2026-05-01', active_to: '2026-04-01' }] }],
+    [
+      'end before start',
+      {
+        ...good,
+        assignments: [
+          { branch_id: B1, role_key: 'teacher', active_from: '2026-05-01', active_to: '2026-04-01' },
+        ],
+      },
+    ],
   ])('rejects: %s', (_name, input) => {
     expect(validateInput(input).ok).toBe(false);
   });
@@ -68,9 +88,13 @@ describe('generateTempPassword', () => {
 describe('corsHeaders', () => {
   const allowed = ['https://suite.nkps.in', 'http://localhost:5173'];
   it('echoes an allowed origin', () => {
-    expect(corsHeaders('http://localhost:5173', allowed)['Access-Control-Allow-Origin']).toBe('http://localhost:5173');
+    expect(corsHeaders('http://localhost:5173', allowed)['Access-Control-Allow-Origin']).toBe(
+      'http://localhost:5173',
+    );
   });
   it('never echoes an unknown origin', () => {
-    expect(corsHeaders('https://evil.example', allowed)['Access-Control-Allow-Origin']).toBe('https://suite.nkps.in');
+    expect(corsHeaders('https://evil.example', allowed)['Access-Control-Allow-Origin']).toBe(
+      'https://suite.nkps.in',
+    );
   });
 });

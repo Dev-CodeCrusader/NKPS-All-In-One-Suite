@@ -7,16 +7,6 @@
   "engines": {
     "node": ">=20"
   },
-  "scripts": {
-    "lint": "eslint . && prettier --check . && node scripts/check-typography.mjs",
-    "format": "prettier --write .",
-    "typecheck": "pnpm -r --if-present typecheck",
-    "test": "pnpm -r --if-present test",
-    "build": "pnpm --filter @nkps/web build",
-    "db:test": "scripts/db/test.sh",
-    "db:check-rls": "scripts/db/check-rls.sh",
-    "seed:admin": "tsx scripts/seed-admin.ts"
-  },
   "devDependencies": {
     "@eslint/js": "9",
     "@types/node": "22",
@@ -28,5 +18,16 @@
     "typescript": "5",
     "typescript-eslint": "8",
     "vitest": "2"
+  },
+  "type": "module",
+  "scripts": {
+    "lint": "eslint . && prettier --check . && node scripts/check-typography.mjs",
+    "format": "prettier --write .",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "build": "pnpm --filter @nkps/web build",
+    "db:test": "scripts/db/test.sh",
+    "db:check-rls": "scripts/db/check-rls.sh",
+    "seed:admin": "tsx scripts/seed-admin.ts"
   }
 }

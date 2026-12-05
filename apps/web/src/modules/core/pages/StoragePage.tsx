@@ -18,14 +18,31 @@ export function StoragePage() {
         <UploadTester />
       </div>
       <h2 className="mb-2 mt-6 font-semibold">Where the space goes</h2>
-      <DataState isLoading={usage.isLoading || branches.isLoading} error={usage.error ?? branches.error} isEmpty={rows.length === 0} emptyText="No files have been uploaded yet." onRetry={() => void usage.refetch()}>
+      <DataState
+        isLoading={usage.isLoading || branches.isLoading}
+        error={usage.error ?? branches.error}
+        isEmpty={rows.length === 0}
+        emptyText="No files have been uploaded yet."
+        onRetry={() => void usage.refetch()}
+      >
         <Table>
-          <thead><tr><th className={th}>Branch</th><th className={th}>Module</th><th className={th}>File type</th><th className={`${th} text-right`}>Files</th><th className={`${th} text-right`}>Size</th></tr></thead>
+          <thead>
+            <tr>
+              <th className={th}>Branch</th>
+              <th className={th}>Module</th>
+              <th className={th}>File type</th>
+              <th className={`${th} text-right`}>Files</th>
+              <th className={`${th} text-right`}>Size</th>
+            </tr>
+          </thead>
           <tbody className="divide-y divide-slate-100">
             {rows.map((r) => (
               <tr key={`${r.branch_id}-${r.module}-${r.kind}-${r.storage_tier}`}>
-                <td className={td}>{branches.data?.find((b) => b.id === r.branch_id)?.name ?? '—'}</td><td className={td}>{r.module}</td><td className={td}>{r.kind}</td>
-                <td className={`${td} text-right`}>{r.file_count}</td><td className={`${td} text-right`}>{formatBytes(r.bytes)}</td>
+                <td className={td}>{branches.data?.find((b) => b.id === r.branch_id)?.name ?? '—'}</td>
+                <td className={td}>{r.module}</td>
+                <td className={td}>{r.kind}</td>
+                <td className={`${td} text-right`}>{r.file_count}</td>
+                <td className={`${td} text-right`}>{formatBytes(r.bytes)}</td>
               </tr>
             ))}
           </tbody>

@@ -23,7 +23,11 @@ async function token(): Promise<string> {
 async function worker<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${env.filesWorkerUrl}${path}`, {
     ...init,
-    headers: { ...(init.headers ?? {}), Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/json' },
+    headers: {
+      ...(init.headers ?? {}),
+      Authorization: `Bearer ${await token()}`,
+      'Content-Type': 'application/json',
+    },
   });
   const body = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) throw new UserFacingError(body.error ?? 'The file service is not available. Try again.');
@@ -62,7 +66,8 @@ export const uploadFile = createUploader({
     if (error) throw error;
     return data as { file_id: string; duplicate: boolean; bucket: string };
   },
-  getUploadTarget: (fileId) => worker<UploadTarget>('/upload-url', { method: 'POST', body: JSON.stringify({ fileId }) }),
+  getUploadTarget: (fileId) =>
+    worker<UploadTarget>('/upload-url', { method: 'POST', body: JSON.stringify({ fileId }) }),
   put: async (target, blob) => {
     const res = await fetch(target.url, { method: target.method, headers: target.headers, body: blob });
     if (!res.ok) throw new Error(`R2 answered ${res.status}`);

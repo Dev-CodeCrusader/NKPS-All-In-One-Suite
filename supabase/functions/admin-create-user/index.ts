@@ -5,7 +5,10 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { ALLOWED_ORIGINS_DEFAULT, corsHeaders, generateTempPassword, validateInput } from './logic.ts';
 
-const allowed = (Deno.env.get('ALLOWED_ORIGINS') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const allowed = (Deno.env.get('ALLOWED_ORIGINS') ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
 
 Deno.serve(async (req) => {
   const cors = corsHeaders(req.headers.get('origin'), allowed.length ? allowed : ALLOWED_ORIGINS_DEFAULT);
@@ -19,7 +22,11 @@ Deno.serve(async (req) => {
   if (!authorization) return reply(401, { error: 'Please sign in.' });
 
   let body: unknown;
-  try { body = await req.json(); } catch { return reply(400, { error: 'Send the staff details as JSON.' }); }
+  try {
+    body = await req.json();
+  } catch {
+    return reply(400, { error: 'Send the staff details as JSON.' });
+  }
   const parsed = validateInput(body);
   if (!parsed.ok) return reply(400, { error: parsed.error });
   const input = parsed.value;
@@ -49,7 +56,9 @@ Deno.serve(async (req) => {
   });
   if (createError || !created.user) {
     const exists = /already|registered|exists/i.test(createError?.message ?? '');
-    return reply(exists ? 409 : 500, { error: exists ? 'A login with this email already exists.' : 'Could not create the login.' });
+    return reply(exists ? 409 : 500, {
+      error: exists ? 'A login with this email already exists.' : 'Could not create the login.',
+    });
   }
 
   // 3. The staff row and assignments, as the IT Admin (audited under their name).
@@ -62,10 +71,12 @@ Deno.serve(async (req) => {
     p_assignments: input.assignments,
   });
   if (staffError || !staffId) {
-    await admin.auth.admin.deleteUser(created.user.id);   // roll back the login
+    await admin.auth.admin.deleteUser(created.user.id); // roll back the login
     const duplicate = staffError?.code === '23505';
     return reply(duplicate ? 409 : 400, {
-      error: duplicate ? 'A staff member with this email already exists.' : (staffError?.message ?? 'Could not create the staff member.'),
+      error: duplicate
+        ? 'A staff member with this email already exists.'
+        : (staffError?.message ?? 'Could not create the staff member.'),
     });
   }
 

@@ -16,13 +16,21 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
     <nav aria-label="Main" className="space-y-5 p-3">
       {sections.map(({ module, items }) => (
         <div key={module.key}>
-          {!module.alwaysOn && <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">{module.name}</p>}
+          {!module.alwaysOn && (
+            <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
+              {module.name}
+            </p>
+          )}
           {items.map((item, i) => (
             <div key={item.to}>
               {item.group && item.group !== items[i - 1]?.group && (
-                <p className="px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-slate-400">{item.group}</p>
+                <p className="px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                  {item.group}
+                </p>
               )}
-              <NavLink to={item.to} end={item.to === '/'} className={link} onClick={onNavigate}>{item.label}</NavLink>
+              <NavLink to={item.to} end={item.to === '/'} className={link} onClick={onNavigate}>
+                {item.label}
+              </NavLink>
             </div>
           ))}
         </div>

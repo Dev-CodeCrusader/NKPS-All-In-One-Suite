@@ -12,7 +12,13 @@ type AccessState = {
   /** UI-only check. The database enforces every rule regardless. */
   can: (key: string, branchId?: string | null) => boolean;
 };
-const AccessContext = createContext<AccessState>({ access: null, isLoading: true, error: null, refetch: () => {}, can: () => false });
+const AccessContext = createContext<AccessState>({
+  access: null,
+  isLoading: true,
+  error: null,
+  refetch: () => {},
+  can: () => false,
+});
 
 export function AccessProvider({ children }: { children: ReactNode }) {
   const { session } = useAuth();
@@ -26,10 +32,15 @@ export function AccessProvider({ children }: { children: ReactNode }) {
     },
   });
   const access = query.data ?? null;
-  const can = useCallback((key: string, branchId: string | null = null) => canShared(access, key, branchId), [access]);
-  const value = useMemo<AccessState>(() => ({
-    access, isLoading: !!session && query.isLoading, error: query.error, refetch: () => void query.refetch(), can,
-  }), [access, session, query.isLoading, query.error, query, can]);
+  const can = useCallback(
+    (key: string, branchId: string | null = null) => canShared(access, key, branchId),
+    [access],
+  );
+  const { isLoading, error, refetch } = query;
+  const value = useMemo<AccessState>(
+    () => ({ access, isLoading: !!session && isLoading, error, refetch: () => void refetch(), can }),
+    [access, session, isLoading, error, refetch, can],
+  );
   return <AccessContext.Provider value={value}>{children}</AccessContext.Provider>;
 }
 

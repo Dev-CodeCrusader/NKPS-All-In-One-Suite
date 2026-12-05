@@ -9,7 +9,9 @@ function NotFound() {
   return (
     <div className="p-6 text-center">
       <h1 className="text-xl font-semibold">Page not found</h1>
-      <Link to="/" className="mt-3 inline-block font-semibold text-brand-700 hover:underline">Go to the home page</Link>
+      <Link to="/" className="mt-3 inline-block font-semibold text-brand-700 hover:underline">
+        Go to the home page
+      </Link>
     </div>
   );
 }
@@ -20,7 +22,10 @@ const router = createBrowserRouter([
     element: <RequireAuth />,
     children: [
       { path: '/change-password', element: <ChangePasswordPage /> },
-      { element: <Layout />, children: [...modules.flatMap((m) => m.routes), { path: '*', element: <NotFound /> }] },
+      {
+        element: <Layout />,
+        children: [...modules.flatMap((m) => m.routes), { path: '*', element: <NotFound /> }],
+      },
     ],
   },
 ]);

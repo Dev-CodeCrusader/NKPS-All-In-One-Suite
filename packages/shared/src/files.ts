@@ -36,7 +36,12 @@ export function fitWithin(width: number, height: number, maxPx: number): { width
 export type QuotaLevel = 'ok' | 'warning' | 'critical';
 
 /** Mirrors core.storage_summary(): warning at the first percentage, critical at the second. */
-export function quotaLevel(usedBytes: number, limitBytes: number, warnPct = 70, criticalPct = 85): QuotaLevel {
+export function quotaLevel(
+  usedBytes: number,
+  limitBytes: number,
+  warnPct = 70,
+  criticalPct = 85,
+): QuotaLevel {
   if (limitBytes <= 0) return 'ok';
   const pct = (usedBytes * 100) / limitBytes;
   if (pct >= criticalPct) return 'critical';

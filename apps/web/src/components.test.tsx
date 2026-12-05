@@ -7,7 +7,10 @@ import { NotificationList } from './shell/NotificationBell';
 import type { NotificationRow } from '@nkps/shared';
 
 afterEach(cleanup);
-const branches = [{ id: 'b1', name: 'Bhubaneswar', code: 'B1' }, { id: 'b2', name: 'Daspalla', code: 'B2' }];
+const branches = [
+  { id: 'b1', name: 'Bhubaneswar', code: 'B1' },
+  { id: 'b2', name: 'Daspalla', code: 'B2' },
+];
 
 describe('RoleBadge', () => {
   it('shows super_admin as IT Admin', () => {
@@ -19,7 +22,9 @@ describe('RoleBadge', () => {
 
 describe('BranchSelect', () => {
   it('offers "All branches" only to people who may see them all', () => {
-    const { rerender } = render(<BranchSelect branches={branches} value={null} canSeeAll onChange={() => {}} />);
+    const { rerender } = render(
+      <BranchSelect branches={branches} value={null} canSeeAll onChange={() => {}} />,
+    );
     expect(screen.getByRole('option', { name: 'All branches' })).toBeTruthy();
     rerender(<BranchSelect branches={branches} value="b1" canSeeAll={false} onChange={() => {}} />);
     expect(screen.queryByRole('option', { name: 'All branches' })).toBeNull();
@@ -41,24 +46,55 @@ describe('BranchSelect', () => {
 describe('DataState', () => {
   it('shows loading, then an error with retry, then empty, then content', () => {
     const retry = vi.fn();
-    const { rerender } = render(<DataState isLoading error={null}>content</DataState>);
+    const { rerender } = render(
+      <DataState isLoading error={null}>
+        content
+      </DataState>,
+    );
     expect(screen.getByRole('status').textContent).toContain('Loading');
-    rerender(<DataState isLoading={false} error={{ code: '42501' }} onRetry={retry}>content</DataState>);
+    rerender(
+      <DataState isLoading={false} error={{ code: '42501' }} onRetry={retry}>
+        content
+      </DataState>,
+    );
     expect(screen.getByRole('alert').textContent).toBe('You’re not allowed to do that.');
     fireEvent.click(screen.getByText('Try again'));
     expect(retry).toHaveBeenCalled();
-    rerender(<DataState isLoading={false} error={null} isEmpty emptyText="No staff yet.">content</DataState>);
+    rerender(
+      <DataState isLoading={false} error={null} isEmpty emptyText="No staff yet.">
+        content
+      </DataState>,
+    );
     expect(screen.getByText('No staff yet.')).toBeTruthy();
-    rerender(<DataState isLoading={false} error={null}>content</DataState>);
+    rerender(
+      <DataState isLoading={false} error={null}>
+        content
+      </DataState>,
+    );
     expect(screen.getByText('content')).toBeTruthy();
   });
 });
 
 describe('NotificationList', () => {
-  const n = (over: Partial<NotificationRow>): NotificationRow => ({ id: '1', staff_id: 's', title: 'Test notification', body: 'Hello', link: null, channel: 'in_app', read_at: null, created_at: new Date().toISOString(), ...over });
+  const n = (over: Partial<NotificationRow>): NotificationRow => ({
+    id: '1',
+    staff_id: 's',
+    title: 'Test notification',
+    body: 'Hello',
+    link: null,
+    channel: 'in_app',
+    read_at: null,
+    created_at: new Date().toISOString(),
+    ...over,
+  });
   it('marks unread items and opens one on click', () => {
     const onOpen = vi.fn();
-    render(<NotificationList items={[n({}), n({ id: '2', title: 'Old', read_at: '2026-01-01T00:00:00Z' })]} onOpen={onOpen} />);
+    render(
+      <NotificationList
+        items={[n({}), n({ id: '2', title: 'Old', read_at: '2026-01-01T00:00:00Z' })]}
+        onOpen={onOpen}
+      />,
+    );
     expect(screen.getAllByLabelText('Unread')).toHaveLength(1);
     fireEvent.click(screen.getByText('Test notification'));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: '1' }));

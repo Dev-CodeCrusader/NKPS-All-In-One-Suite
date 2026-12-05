@@ -16,15 +16,38 @@ describe('password rules', () => {
 });
 
 describe('branch form', () => {
-  const ok = { name: 'N K Public School', code: 'B1', address: '', timezone: 'Asia/Kolkata', latitude: '', longitude: '', radius: '' };
-  it('accepts a branch with no location yet', () => expect(toBranchInput(ok)).toMatchObject({ name: 'N K Public School', latitude: null, geofence_radius_m: null }));
+  const ok = {
+    name: 'N K Public School',
+    code: 'B1',
+    address: '',
+    timezone: 'Asia/Kolkata',
+    latitude: '',
+    longitude: '',
+    radius: '',
+  };
+  it('accepts a branch with no location yet', () =>
+    expect(toBranchInput(ok)).toMatchObject({
+      name: 'N K Public School',
+      latitude: null,
+      geofence_radius_m: null,
+    }));
   it('accepts coordinates and a radius', () => {
-    expect(toBranchInput({ ...ok, latitude: '20.2961', longitude: '85.8245', radius: '150' })).toMatchObject({ latitude: 20.2961, longitude: 85.8245, geofence_radius_m: 150 });
+    expect(toBranchInput({ ...ok, latitude: '20.2961', longitude: '85.8245', radius: '150' })).toMatchObject({
+      latitude: 20.2961,
+      longitude: 85.8245,
+      geofence_radius_m: 150,
+    });
   });
   it.each([
-    ['empty name', { name: ' ' }], ['bad code', { code: 'B 1!' }], ['latitude out of range', { latitude: '95', longitude: '10' }],
-    ['only latitude', { latitude: '20' }], ['radius too small', { radius: '5' }], ['radius not whole', { radius: '10.5' }],
-  ])('rejects %s with a plain message', (_n, patch) => expect(typeof toBranchInput({ ...ok, ...patch })).toBe('string'));
+    ['empty name', { name: ' ' }],
+    ['bad code', { code: 'B 1!' }],
+    ['latitude out of range', { latitude: '95', longitude: '10' }],
+    ['only latitude', { latitude: '20' }],
+    ['radius too small', { radius: '5' }],
+    ['radius not whole', { radius: '10.5' }],
+  ])('rejects %s with a plain message', (_n, patch) =>
+    expect(typeof toBranchInput({ ...ok, ...patch })).toBe('string'),
+  );
 });
 
 describe('settings input', () => {
@@ -41,7 +64,9 @@ describe('settings input', () => {
 
 describe('audit helpers', () => {
   it('lists only the columns that really changed', () => {
-    expect(changedKeys({ name: 'A', code: 'B1', updated_at: '1' }, { name: 'B', code: 'B1', updated_at: '2' })).toEqual(['name']);
+    expect(
+      changedKeys({ name: 'A', code: 'B1', updated_at: '1' }, { name: 'B', code: 'B1', updated_at: '2' }),
+    ).toEqual(['name']);
     expect(changedKeys({ deleted_at: null }, { deleted_at: '2026-01-01' })).toEqual(['deleted_at']);
     expect(changedKeys(null, null)).toEqual([]);
   });

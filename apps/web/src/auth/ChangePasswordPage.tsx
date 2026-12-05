@@ -27,14 +27,24 @@ export function ChangePasswordPage() {
   async function submit(e: FormEvent) {
     e.preventDefault();
     const problem = passwordProblem(password, confirm);
-    if (problem) { setError(problem); return; }
+    if (problem) {
+      setError(problem);
+      return;
+    }
     setBusy(true);
     setError(null);
     const { error: authError } = await supabase.auth.updateUser({ password });
-    if (authError) { setBusy(false); setError(friendlyError(authError)); return; }
+    if (authError) {
+      setBusy(false);
+      setError(friendlyError(authError));
+      return;
+    }
     const { error: flagError } = await core().rpc('complete_password_change');
     setBusy(false);
-    if (flagError) { setError(friendlyError(flagError)); return; }
+    if (flagError) {
+      setError(friendlyError(flagError));
+      return;
+    }
     refetch();
     navigate('/', { replace: true });
   }
@@ -42,17 +52,42 @@ export function ChangePasswordPage() {
   return (
     <div className="mx-auto max-w-md p-4 md:py-10">
       <Card>
-        <h1 className="mb-1 text-xl font-semibold">{forced ? 'Choose your own password' : 'Change password'}</h1>
-        {forced && <p className="mb-4 text-sm text-slate-600">You signed in with a temporary password. Please choose a new one before you continue.</p>}
+        <h1 className="mb-1 text-xl font-semibold">
+          {forced ? 'Choose your own password' : 'Change password'}
+        </h1>
+        {forced && (
+          <p className="mb-4 text-sm text-slate-600">
+            You signed in with a temporary password. Please choose a new one before you continue.
+          </p>
+        )}
         <form onSubmit={submit} className="space-y-4">
           {error && <Notice kind="error">{error}</Notice>}
-          <Field label="New password" hint={`At least ${MIN_PASSWORD_LENGTH} characters, with letters and numbers.`}>
-            <input className={inputCls} type="password" autoComplete="new-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <Field
+            label="New password"
+            hint={`At least ${MIN_PASSWORD_LENGTH} characters, with letters and numbers.`}
+          >
+            <input
+              className={inputCls}
+              type="password"
+              autoComplete="new-password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
           </Field>
           <Field label="Type it again">
-            <input className={inputCls} type="password" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+            <input
+              className={inputCls}
+              type="password"
+              autoComplete="new-password"
+              required
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+            />
           </Field>
-          <Button type="submit" loading={busy} className="w-full">Save password</Button>
+          <Button type="submit" loading={busy} className="w-full">
+            Save password
+          </Button>
         </form>
       </Card>
     </div>

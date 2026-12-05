@@ -20,15 +20,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     const { data } = supabase.auth.onAuthStateChange((_event, next) => {
       setSession(next);
-      if (!next) queryClient.clear();   // never keep one person's data around for the next
+      if (!next) queryClient.clear(); // never keep one person's data around for the next
     });
-    return () => { active = false; data.subscription.unsubscribe(); };
+    return () => {
+      active = false;
+      data.subscription.unsubscribe();
+    };
   }, [queryClient]);
 
-  const value = useMemo<AuthState>(() => ({
-    session, loading,
-    signOut: async () => { await supabase.auth.signOut(); },
-  }), [session, loading]);
+  const value = useMemo<AuthState>(
+    () => ({
+      session,
+      loading,
+      signOut: async () => {
+        await supabase.auth.signOut();
+      },
+    }),
+    [session, loading],
+  );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

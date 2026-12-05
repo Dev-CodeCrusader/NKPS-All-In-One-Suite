@@ -10,8 +10,18 @@
 @tailwind utilities;
 
 @layer base {
-  html { -webkit-text-size-adjust: 100%; }
-  body { @apply bg-slate-100 text-slate-900 antialiased; padding-bottom: env(safe-area-inset-bottom); }
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-slate-100 text-slate-900 antialiased;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
   /* Comfortable touch targets on phones */
-  button, select, input, textarea { @apply text-base md:text-sm; }
+  button,
+  select,
+  input,
+  textarea {
+    @apply text-base md:text-sm;
+  }
 }

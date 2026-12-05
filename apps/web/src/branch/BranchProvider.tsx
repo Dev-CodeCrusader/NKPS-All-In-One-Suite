@@ -12,10 +12,19 @@ type BranchState = {
   canSeeAll: boolean;
   setActiveBranch: (id: string) => void;
 };
-const BranchContext = createContext<BranchState>({ branches: [], activeBranchId: null, canSeeAll: false, setActiveBranch: () => {} });
+const BranchContext = createContext<BranchState>({
+  branches: [],
+  activeBranchId: null,
+  canSeeAll: false,
+  setActiveBranch: () => {},
+});
 
 function readStored(): string | null {
-  try { return localStorage.getItem(KEY); } catch { return null; }   // a UI preference only; never used for access
+  try {
+    return localStorage.getItem(KEY);
+  } catch {
+    return null;
+  } // a UI preference only; never used for access
 }
 
 export function BranchProvider({ children }: { children: ReactNode }) {
@@ -26,14 +35,23 @@ export function BranchProvider({ children }: { children: ReactNode }) {
   const resolved = resolveActiveBranch(stored, branches, canSeeAll);
   const activeBranchId = resolved === ALL_BRANCHES ? null : resolved;
 
-  useEffect(() => { setActiveBranchGetter(() => activeBranchId); }, [activeBranchId]);
+  useEffect(() => {
+    setActiveBranchGetter(() => activeBranchId);
+  }, [activeBranchId]);
 
   const setActiveBranch = useCallback((id: string) => {
     setStored(id);
-    try { localStorage.setItem(KEY, id); } catch { /* storage may be blocked; the choice just won't be remembered */ }
+    try {
+      localStorage.setItem(KEY, id);
+    } catch {
+      /* storage may be blocked; the choice just won't be remembered */
+    }
   }, []);
 
-  const value = useMemo(() => ({ branches, activeBranchId, canSeeAll, setActiveBranch }), [branches, activeBranchId, canSeeAll, setActiveBranch]);
+  const value = useMemo(
+    () => ({ branches, activeBranchId, canSeeAll, setActiveBranch }),
+    [branches, activeBranchId, canSeeAll, setActiveBranch],
+  );
   return <BranchContext.Provider value={value}>{children}</BranchContext.Provider>;
 }
 

@@ -8,7 +8,12 @@ export function RequirePermission({ permission, children }: { permission: string
   const { can } = useAccess();
   const { activeBranchId } = useBranch();
   if (!can(permission, activeBranchId)) {
-    return <Notice kind="warning">You don’t have access to this page{activeBranchId ? ' for this branch' : ''}. If you need it, ask IT Admin.</Notice>;
+    return (
+      <Notice kind="warning">
+        You don’t have access to this page{activeBranchId ? ' for this branch' : ''}. If you need it, ask IT
+        Admin.
+      </Notice>
+    );
   }
   return <>{children}</>;
 }

@@ -20,12 +20,17 @@ export function UploadTester() {
 
   async function upload() {
     if (!file) return;
-    setBusy(true); setError(null); setResult(null); setLink(null);
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    setLink(null);
     try {
       setResult(await uploadFile(file, { bucket, kind, module: 'core' }));
       await qc.invalidateQueries({ queryKey: ['storage-summary'] });
       await qc.invalidateQueries({ queryKey: ['storage-usage'] });
-    } catch (e) { setError(friendlyError(e)); }
+    } catch (e) {
+      setError(friendlyError(e));
+    }
     setBusy(false);
   }
   async function open() {
@@ -35,25 +40,60 @@ export function UploadTester() {
       const { url, expiresIn } = await getDownloadUrl(result.fileId);
       setLink(`Link works for ${expiresIn} seconds.`);
       window.open(url, '_blank', 'noopener');
-    } catch (e) { setError(friendlyError(e)); }
+    } catch (e) {
+      setError(friendlyError(e));
+    }
   }
 
   return (
     <Card>
       <h2 className="mb-1 font-semibold">Test an upload</h2>
-      <p className="mb-3 text-sm text-slate-600">Pick any image or PDF. Photos and scans are made smaller before they are sent. {!activeBranchId && 'Choose a branch at the top first.'}</p>
+      <p className="mb-3 text-sm text-slate-600">
+        Pick any image or PDF. Photos and scans are made smaller before they are sent.{' '}
+        {!activeBranchId && 'Choose a branch at the top first.'}
+      </p>
       <div className="space-y-3">
         {error && <Notice kind="error">{error}</Notice>}
-        <Field label="File"><input className={inputCls} type="file" accept="image/*,application/pdf" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setResult(null); setLink(null); }} /></Field>
+        <Field label="File">
+          <input
+            className={inputCls}
+            type="file"
+            accept="image/*,application/pdf"
+            onChange={(e) => {
+              setFile(e.target.files?.[0] ?? null);
+              setResult(null);
+              setLink(null);
+            }}
+          />
+        </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Type"><select className={inputCls} value={kind} onChange={(e) => setKind(e.target.value)}><option value="photo">Photo (small WebP)</option><option value="scan">Scan (JPEG)</option><option value="document">Document (unchanged)</option></select></Field>
-          <Field label="Bucket"><select className={inputCls} value={bucket} onChange={(e) => setBucket(e.target.value as Bucket)}><option value="nkps-private">Private</option><option value="nkps-sensitive">Sensitive</option></select></Field>
+          <Field label="Type">
+            <select className={inputCls} value={kind} onChange={(e) => setKind(e.target.value)}>
+              <option value="photo">Photo (small WebP)</option>
+              <option value="scan">Scan (JPEG)</option>
+              <option value="document">Document (unchanged)</option>
+            </select>
+          </Field>
+          <Field label="Bucket">
+            <select className={inputCls} value={bucket} onChange={(e) => setBucket(e.target.value as Bucket)}>
+              <option value="nkps-private">Private</option>
+              <option value="nkps-sensitive">Sensitive</option>
+            </select>
+          </Field>
         </div>
-        <Button onClick={() => void upload()} disabled={!file || !activeBranchId} loading={busy}>Upload</Button>
+        <Button onClick={() => void upload()} disabled={!file || !activeBranchId} loading={busy}>
+          Upload
+        </Button>
         {result && (
           <Notice kind="success">
-            {result.duplicate ? 'This exact file was already stored, so it was reused.' : 'Uploaded.'} Original {formatBytes(result.originalSizeBytes)}, stored {formatBytes(result.sizeBytes)}.
-            <div className="mt-2 flex items-center gap-3"><Button variant="secondary" onClick={() => void open()}>Open file</Button>{link && <span>{link}</span>}</div>
+            {result.duplicate ? 'This exact file was already stored, so it was reused.' : 'Uploaded.'}{' '}
+            Original {formatBytes(result.originalSizeBytes)}, stored {formatBytes(result.sizeBytes)}.
+            <div className="mt-2 flex items-center gap-3">
+              <Button variant="secondary" onClick={() => void open()}>
+                Open file
+              </Button>
+              {link && <span>{link}</span>}
+            </div>
           </Notice>
         )}
       </div>

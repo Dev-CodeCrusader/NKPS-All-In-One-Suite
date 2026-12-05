@@ -16,7 +16,12 @@ export function RequireAuth() {
     return (
       <div className="mx-auto max-w-md space-y-3 p-6">
         <Notice kind="error">{friendlyError(error)}</Notice>
-        <div className="flex gap-2"><Button onClick={refetch}>Try again</Button><Button variant="secondary" onClick={() => void signOut()}>Sign out</Button></div>
+        <div className="flex gap-2">
+          <Button onClick={refetch}>Try again</Button>
+          <Button variant="secondary" onClick={() => void signOut()}>
+            Sign out
+          </Button>
+        </div>
       </div>
     );
   }
@@ -24,8 +29,13 @@ export function RequireAuth() {
     return (
       <div className="mx-auto max-w-md space-y-3 p-6">
         <h1 className="text-xl font-semibold">No access yet</h1>
-        <Notice kind="warning">Your login works, but it is not linked to an active staff record, or it has ended. Please ask IT Admin.</Notice>
-        <Button variant="secondary" onClick={() => void signOut()}>Sign out</Button>
+        <Notice kind="warning">
+          Your login works, but it is not linked to an active staff record, or it has ended. Please ask IT
+          Admin.
+        </Notice>
+        <Button variant="secondary" onClick={() => void signOut()}>
+          Sign out
+        </Button>
       </div>
     );
   }

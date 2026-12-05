@@ -19,7 +19,13 @@ export function StaffPage() {
 
   const rows = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return (staff.data ?? []).filter((s) => !term || s.full_name.toLowerCase().includes(term) || s.email.toLowerCase().includes(term) || (s.employee_code ?? '').toLowerCase().includes(term));
+    return (staff.data ?? []).filter(
+      (s) =>
+        !term ||
+        s.full_name.toLowerCase().includes(term) ||
+        s.email.toLowerCase().includes(term) ||
+        (s.employee_code ?? '').toLowerCase().includes(term),
+    );
   }, [staff.data, search]);
 
   const isLoading = staff.isLoading || branches.isLoading || roles.isLoading;
@@ -31,33 +37,96 @@ export function StaffPage() {
     const ended = a.active_to !== null && a.active_to < today;
     return (
       <span key={a.id} className={`mr-1 inline-block ${ended ? 'opacity-50' : ''}`}>
-        <Badge tone={role?.key === 'super_admin' ? 'blue' : 'slate'}>{role ? roleLabel(role.key, role.display_name) : 'Role'} · {branch?.code ?? '?'}{ended ? ' (ended)' : ''}</Badge>
+        <Badge tone={role?.key === 'super_admin' ? 'blue' : 'slate'}>
+          {role ? roleLabel(role.key, role.display_name) : 'Role'} · {branch?.code ?? '?'}
+          {ended ? ' (ended)' : ''}
+        </Badge>
       </span>
     );
   };
 
   return (
     <RequirePermission permission="core.staff.view">
-      <PageHeader title="Staff" subtitle="Everyone who works at the school, with their roles in each branch." actions={manage && <Button onClick={() => setCreating(true)}>Add staff</Button>} />
-      <div className="mb-3 max-w-sm"><input className={inputCls} type="search" placeholder="Search name, email or code" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search staff" /></div>
-      <DataState isLoading={isLoading} error={error} isEmpty={rows.length === 0} emptyText={search ? 'No staff match your search.' : 'No staff yet.'} onRetry={() => { void staff.refetch(); void branches.refetch(); void roles.refetch(); }}>
+      <PageHeader
+        title="Staff"
+        subtitle="Everyone who works at the school, with their roles in each branch."
+        actions={manage && <Button onClick={() => setCreating(true)}>Add staff</Button>}
+      />
+      <div className="mb-3 max-w-sm">
+        <input
+          className={inputCls}
+          type="search"
+          placeholder="Search name, email or code"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          aria-label="Search staff"
+        />
+      </div>
+      <DataState
+        isLoading={isLoading}
+        error={error}
+        isEmpty={rows.length === 0}
+        emptyText={search ? 'No staff match your search.' : 'No staff yet.'}
+        onRetry={() => {
+          void staff.refetch();
+          void branches.refetch();
+          void roles.refetch();
+        }}
+      >
         <Table>
-          <thead><tr><th className={th}>Name</th><th className={th}>Email</th><th className={th}>Roles</th><th className={th}>Status</th>{manage && <th className={th} />}</tr></thead>
+          <thead>
+            <tr>
+              <th className={th}>Name</th>
+              <th className={th}>Email</th>
+              <th className={th}>Roles</th>
+              <th className={th}>Status</th>
+              {manage && <th className={th} />}
+            </tr>
+          </thead>
           <tbody className="divide-y divide-slate-100">
             {rows.map((s) => (
               <tr key={s.id}>
-                <td className={td}><span className="font-semibold">{s.full_name}</span>{s.employee_code && <span className="block text-xs text-slate-500">{s.employee_code}</span>}</td>
+                <td className={td}>
+                  <span className="font-semibold">{s.full_name}</span>
+                  {s.employee_code && <span className="block text-xs text-slate-500">{s.employee_code}</span>}
+                </td>
                 <td className={td}>{s.email}</td>
                 <td className={td}>{s.staff_branch_assignments.map(label)}</td>
-                <td className={td}>{s.active ? <Badge tone="green">Active</Badge> : <Badge tone="red">Inactive</Badge>}{s.must_change_password && <span className="ml-1"><Badge tone="amber">Temporary password</Badge></span>}</td>
-                {manage && <td className={td}><Button variant="secondary" onClick={() => setEditing(s)}>Edit</Button></td>}
+                <td className={td}>
+                  {s.active ? <Badge tone="green">Active</Badge> : <Badge tone="red">Inactive</Badge>}
+                  {s.must_change_password && (
+                    <span className="ml-1">
+                      <Badge tone="amber">Temporary password</Badge>
+                    </span>
+                  )}
+                </td>
+                {manage && (
+                  <td className={td}>
+                    <Button variant="secondary" onClick={() => setEditing(s)}>
+                      Edit
+                    </Button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
         </Table>
       </DataState>
-      {creating && <CreateStaffModal branches={branches.data ?? []} roles={roles.data ?? []} onClose={() => setCreating(false)} />}
-      {editing && <EditStaffModal staff={editing} branches={branches.data ?? []} roles={roles.data ?? []} onClose={() => setEditing(null)} />}
+      {creating && (
+        <CreateStaffModal
+          branches={branches.data ?? []}
+          roles={roles.data ?? []}
+          onClose={() => setCreating(false)}
+        />
+      )}
+      {editing && (
+        <EditStaffModal
+          staff={editing}
+          branches={branches.data ?? []}
+          roles={roles.data ?? []}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </RequirePermission>
   );
 }
