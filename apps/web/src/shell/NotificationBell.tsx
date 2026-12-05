@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { NotificationRow } from '@nkps/shared';
 import { useAccess } from '../access/AccessProvider';
+import { friendlyError } from '../lib/errors';
+import { formatDate } from '../lib/format';
 import { core, supabase } from '../lib/supabase';
 
 export function timeAgo(iso: string, now = Date.now()): string {
@@ -10,16 +12,40 @@ export function timeAgo(iso: string, now = Date.now()): string {
   if (seconds < 45) return 'just now';
   if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
   if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
-  return new Date(iso).toLocaleDateString();
+  return formatDate(iso);
 }
 
 export function NotificationList({
   items,
   onOpen,
+  isLoading = false,
+  error = null,
+  onRetry,
 }: {
   items: NotificationRow[];
   onOpen: (n: NotificationRow) => void;
+  isLoading?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
 }) {
+  if (isLoading)
+    return (
+      <p role="status" className="p-4 text-sm text-slate-500">
+        Loading…
+      </p>
+    );
+  if (error) {
+    return (
+      <div role="alert" className="space-y-2 p-4 text-sm">
+        <p className="text-red-800">{friendlyError(error)}</p>
+        {onRetry && (
+          <button type="button" className="font-semibold text-brand-700 hover:underline" onClick={onRetry}>
+            Try again
+          </button>
+        )}
+      </div>
+    );
+  }
   if (items.length === 0) return <p className="p-4 text-sm text-slate-500">No notifications yet.</p>;
   return (
     <ul className="max-h-96 divide-y divide-slate-100 overflow-y-auto">
@@ -55,7 +81,12 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
-  const { data = [] } = useQuery({
+  const {
+    data = [],
+    isLoading,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ['notifications', staffId],
     enabled: !!staffId,
     queryFn: async () => {
@@ -151,6 +182,9 @@ export function NotificationBell() {
           </div>
           <NotificationList
             items={data}
+            isLoading={isLoading}
+            error={error}
+            onRetry={() => void refetch()}
             onOpen={(n) => {
               void markRead(n.read_at ? [] : [n.id]);
               setOpen(false);

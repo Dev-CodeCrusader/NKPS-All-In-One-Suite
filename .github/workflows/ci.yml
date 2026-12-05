@@ -49,3 +49,28 @@ jobs:
         run: |
           mkdir /tmp/fn && cp supabase/functions/admin-create-user/index.ts supabase/functions/admin-create-user/logic.ts /tmp/fn/
           cd /tmp/fn && echo '{"nodeModulesDir":"auto"}' > deno.json && deno check index.ts
+
+  integration:
+    # Real PostgreSQL + real PostgREST: the web app's API code and the files Worker run against actual JWT checking and RLS.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 9 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Install PostgREST
+        run: |
+          curl -sSL -o /tmp/postgrest.tar.xz https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz
+          tar -xJf /tmp/postgrest.tar.xz -C /tmp && sudo mv /tmp/postgrest /usr/local/bin/postgrest
+      - run: scripts/db/integration.sh

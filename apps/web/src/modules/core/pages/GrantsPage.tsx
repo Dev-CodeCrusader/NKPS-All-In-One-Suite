@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RequirePermission } from '../../../access/RequirePermission';
 import { friendlyError } from '../../../lib/errors';
+import { formatDateTime, zonedInputToIso } from '../../../lib/format';
 import {
   Badge,
   Button,
@@ -40,6 +41,7 @@ export function GrantsPage() {
       (branches.data ?? []).filter((b) => person?.staff_branch_assignments.some((a) => a.branch_id === b.id)),
     [branches.data, person],
   );
+  const zone = branches.data?.find((b) => b.id === branchId)?.timezone ?? personBranches[0]?.timezone;
   const modules = [...new Set((perms.data ?? []).map((p) => p.module))];
   const name = (id: string | null) => staff.data?.find((s) => s.id === id)?.full_name ?? 'IT Admin';
 
@@ -50,7 +52,7 @@ export function GrantsPage() {
         staff_id: staffId,
         permission_id: permissionId,
         branch_id: branchId || null,
-        expires_at: expires ? new Date(expires).toISOString() : null,
+        expires_at: expires ? zonedInputToIso(expires, zone) : null,
         reason: reason.trim(),
       }),
     onSuccess: async () => {
@@ -153,7 +155,10 @@ export function GrantsPage() {
                         ))}
                       </select>
                     </Field>
-                    <Field label="Ends on (optional)" hint="Leave empty for no end.">
+                    <Field
+                      label="Ends on (optional)"
+                      hint="Leave empty for no end. Time is in the branch’s time zone (India time by default)."
+                    >
                       <input
                         className={inputCls}
                         type="datetime-local"
@@ -211,7 +216,12 @@ export function GrantsPage() {
                             <td className={td}>
                               {g.expires_at ? (
                                 <>
-                                  {new Date(g.expires_at).toLocaleString()}{' '}
+                                  {formatDateTime(
+                                    g.expires_at,
+                                    g.branch_id
+                                      ? branches.data?.find((b) => b.id === g.branch_id)?.timezone
+                                      : personBranches[0]?.timezone,
+                                  )}{' '}
                                   {expired && <Badge tone="red">Expired</Badge>}
                                 </>
                               ) : (

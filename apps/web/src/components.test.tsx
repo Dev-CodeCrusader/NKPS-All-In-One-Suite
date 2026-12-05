@@ -103,6 +103,22 @@ describe('NotificationList', () => {
     render(<NotificationList items={[]} onOpen={() => {}} />);
     expect(screen.getByText('No notifications yet.')).toBeTruthy();
   });
+  it('has loading and error states with a retry', () => {
+    const retry = vi.fn();
+    const { rerender } = render(<NotificationList items={[]} isLoading onOpen={() => {}} />);
+    expect(screen.getByRole('status').textContent).toContain('Loading');
+    rerender(
+      <NotificationList
+        items={[]}
+        error={new TypeError('Failed to fetch')}
+        onRetry={retry}
+        onOpen={() => {}}
+      />,
+    );
+    expect(screen.getByRole('alert').textContent).toContain('Can’t reach the server');
+    fireEvent.click(screen.getByText('Try again'));
+    expect(retry).toHaveBeenCalled();
+  });
 });
 
 describe('Odia and Hindi text', () => {

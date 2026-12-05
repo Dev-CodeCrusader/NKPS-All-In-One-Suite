@@ -4,6 +4,7 @@ import type { AuditRow } from '@nkps/shared';
 import { RequirePermission } from '../../../access/RequirePermission';
 import { Badge, Button, DataState, Field, PageHeader, Table, inputCls, td, th } from '../../../ui';
 import { AUDIT_PAGE_SIZE, listAudit, listBranches, listStaff, type AuditFilters } from '../api';
+import { formatDateTime } from '../../../lib/format';
 import { actionLabel, changedKeys } from '../auditDiff';
 
 const TABLES = [
@@ -76,7 +77,7 @@ export function AuditPage() {
     <RequirePermission permission="core.audit.view">
       <PageHeader
         title="Audit log"
-        subtitle="A permanent record of who changed what, and who opened sensitive information. It cannot be edited or deleted."
+        subtitle="A permanent record of who changed what, and who opened sensitive information. It cannot be edited or deleted. Times are in the branch’s time zone (India time by default)."
       />
       <div className="mb-4 grid gap-3 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-3">
         <Field label="What">
@@ -146,7 +147,9 @@ export function AuditPage() {
           <tbody className="divide-y divide-slate-100">
             {q.data?.rows.map((r) => (
               <tr key={r.id}>
-                <td className={`${td} whitespace-nowrap`}>{new Date(r.created_at).toLocaleString()}</td>
+                <td className={`${td} whitespace-nowrap`}>
+                  {formatDateTime(r.created_at, branches.data?.find((b) => b.id === r.branch_id)?.timezone)}
+                </td>
                 <td className={td}>{who(r.actor_staff_id)}</td>
                 <td className={td}>
                   <Badge
