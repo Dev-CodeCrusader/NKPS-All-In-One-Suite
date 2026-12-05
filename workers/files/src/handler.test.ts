@@ -63,7 +63,7 @@ describe('access control', () => {
 });
 
 describe('signed links', () => {
-  it('returns a presigned PUT for the exact key, with the content type signed', async () => {
+  it('returns a presigned PUT bound to the exact key and expiry', async () => {
     const res = await call('/upload-url').promise;
     expect(res.status).toBe(200);
     const body = (await res.json()) as { url: string; method: string; headers: Record<string, string>; expiresIn: number };
@@ -72,7 +72,8 @@ describe('signed links', () => {
     expect(link.pathname).toBe('/nkps-private/branch/photo/abc.webp');
     expect(link.searchParams.get('X-Amz-Expires')).toBe('90');
     expect(link.searchParams.get('X-Amz-Signature')).toMatch(/^[0-9a-f]{64}$/);
-    expect(link.searchParams.get('X-Amz-SignedHeaders')).toContain('content-type');
+    // aws4fetch cannot sign Content-Type (it is an unsignable header), so the signature binds the key, expiry and host.
+    expect(link.searchParams.get('X-Amz-SignedHeaders')).toBe('host');
     expect(body.method).toBe('PUT');
     expect(body.headers['Content-Type']).toBe('image/webp');
     expect(res.headers.get('Cache-Control')).toBe('no-store');

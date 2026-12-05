@@ -132,6 +132,8 @@ export async function handleRequest(request: Request, env: Env, fetchImpl: Fetch
   }
 
   if (route === 'upload') {
+    // The Content-Type is sent for tidy object metadata. It is not part of the signature (aws4fetch cannot sign it);
+    // downloads always force the type recorded in the database, and the real size is verified at confirm time.
     const headers = { 'Content-Type': auth.mime ?? 'application/octet-stream' };
     const link = await presign(env, 'PUT', auth, headers);
     return json({ url: link, method: 'PUT', headers, expiresIn: clampTtl(auth.ttl_seconds) }, 200, cors);
