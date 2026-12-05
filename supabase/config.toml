@@ -1,0 +1,26 @@
+# Supabase CLI configuration (local development and `supabase db push` / `functions deploy`).
+# The hosted project's Auth and API settings are set in the dashboard: see docs/DEPLOY.md, step 2.
+project_id = "nkps-suite"
+
+[api]
+enabled = true
+# core is exposed so the app can call supabase.schema('core'). Add each module schema here as it ships.
+schemas = ["public", "core"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[auth]
+site_url = "https://suite.nkps.in"
+additional_redirect_urls = ["http://localhost:5173"]
+# Staff are created by IT Admin only. Nobody can sign themselves up.
+enable_signup = false
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+minimum_password_length = 10
+
+[auth.email]
+enable_signup = false
+enable_confirmations = false
+
+[functions.admin-create-user]
+verify_jwt = true

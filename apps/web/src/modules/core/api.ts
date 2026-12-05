@@ -14,7 +14,7 @@ import type {
   StorageUsageRow,
   UserGrant,
 } from '@nkps/shared';
-import { UserFacingError } from '../../lib/errors';
+import { NotAllowedError, UserFacingError } from '../../lib/errors';
 import { core, supabase } from '../../lib/supabase';
 
 async function must<T>(query: PromiseLike<{ data: unknown; error: unknown }>): Promise<T> {
@@ -97,18 +97,30 @@ async function run(query: PromiseLike<{ error: unknown }>): Promise<void> {
   if (error) throw error;
 }
 
+/**
+ * PostgREST answers an UPDATE that Row Level Security filtered out with success and zero rows, which would show
+ * “Saved” for a change that never happened. Asking for the changed ids lets us report that honestly.
+ */
+async function runUpdate(query: PromiseLike<{ data: unknown; error: unknown }>): Promise<void> {
+  const { data, error } = await query;
+  if (error) throw error;
+  if (Array.isArray(data) && data.length === 0) throw new NotAllowedError();
+}
+
 // ---- writes (every one is checked again by Row Level Security) -------------------------------------------------
 export type BranchInput = Pick<
   Branch,
   'name' | 'code' | 'address' | 'latitude' | 'longitude' | 'geofence_radius_m' | 'timezone'
 >;
 export const saveBranch = (id: string | null, input: BranchInput) =>
-  run(id ? core().from('branches').update(input).eq('id', id) : core().from('branches').insert(input));
+  id
+    ? runUpdate(core().from('branches').update(input).eq('id', id).select('id'))
+    : run(core().from('branches').insert(input));
 
 export const updateStaff = (
   id: string,
   patch: Partial<Pick<Staff, 'full_name' | 'phone' | 'employee_code' | 'active'>>,
-) => run(core().from('staff').update(patch).eq('id', id));
+) => runUpdate(core().from('staff').update(patch).eq('id', id).select('id'));
 export const addAssignment = (a: {
   staff_id: string;
   branch_id: string;
@@ -116,9 +128,17 @@ export const addAssignment = (a: {
   designation: string | null;
 }) => run(core().from('staff_branch_assignments').insert(a));
 export const endAssignment = (id: string, activeTo: string | null) =>
-  run(core().from('staff_branch_assignments').update({ active_to: activeTo }).eq('id', id));
+  runUpdate(
+    core().from('staff_branch_assignments').update({ active_to: activeTo }).eq('id', id).select('id'),
+  );
 export const removeAssignment = (id: string) =>
-  run(core().from('staff_branch_assignments').update({ deleted_at: new Date().toISOString() }).eq('id', id));
+  runUpdate(
+    core()
+      .from('staff_branch_assignments')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', id)
+      .select('id'),
+  );
 
 export type CreateStaffInput = {
   email: string;
@@ -146,14 +166,15 @@ export async function createStaff(
 }
 
 export const setRolePermission = (roleId: string, permissionId: string, on: boolean, existingId?: string) =>
-  run(
-    on
-      ? core().from('role_permissions').insert({ role_id: roleId, permission_id: permissionId })
-      : core()
+  on
+    ? run(core().from('role_permissions').insert({ role_id: roleId, permission_id: permissionId }))
+    : runUpdate(
+        core()
           .from('role_permissions')
           .update({ deleted_at: new Date().toISOString() })
-          .eq('id', existingId ?? ''),
-  );
+          .eq('id', existingId ?? '')
+          .select('id'),
+      );
 
 export const addGrant = (g: {
   staff_id: string;
@@ -163,12 +184,18 @@ export const addGrant = (g: {
   reason: string;
 }) => run(core().from('user_permissions').insert(g));
 export const revokeGrant = (id: string) =>
-  run(core().from('user_permissions').update({ deleted_at: new Date().toISOString() }).eq('id', id));
+  runUpdate(
+    core()
+      .from('user_permissions')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', id)
+      .select('id'),
+  );
 
 export const setBranchModule = (id: string, enabled: boolean) =>
-  run(core().from('branch_modules').update({ enabled }).eq('id', id));
+  runUpdate(core().from('branch_modules').update({ enabled }).eq('id', id).select('id'));
 export const saveSetting = (id: string, value: unknown) =>
-  run(core().from('settings').update({ value }).eq('id', id));
+  runUpdate(core().from('settings').update({ value }).eq('id', id).select('id'));
 
 export async function sendTestNotification(): Promise<void> {
   const { error } = await core().rpc('send_test_notification');

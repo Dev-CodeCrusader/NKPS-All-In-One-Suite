@@ -7,7 +7,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
     "aws4fetch": "^1.0.20"

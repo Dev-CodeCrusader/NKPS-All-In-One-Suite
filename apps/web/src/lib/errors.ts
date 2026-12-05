@@ -23,3 +23,11 @@ export function friendlyError(error: unknown): string {
 export class UserFacingError extends Error {
   userFacing = true;
 }
+
+/** An update that matched no rows. Row Level Security hides rows you may not change, so this means "not allowed". */
+export class NotAllowedError extends Error {
+  code = '42501';
+  constructor() {
+    super('No rows were changed.');
+  }
+}

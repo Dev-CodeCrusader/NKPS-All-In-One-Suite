@@ -1,0 +1,49 @@
+name: Deploy web app (Hostinger)
+on:
+  push:
+    branches: [main]
+    paths: ["apps/web/**", "packages/shared/**", "scripts/deploy-*.ts", "pnpm-lock.yaml"]
+  workflow_dispatch:
+    inputs:
+      rollback:
+        description: "Go back to the previous version instead of deploying"
+        type: boolean
+        default: false
+
+concurrency: { group: deploy-web, cancel-in-progress: false }
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 9 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+
+      - name: Roll back to the previous version
+        if: ${{ inputs.rollback }}
+        run: pnpm exec tsx scripts/deploy-sftp.ts --rollback
+
+      - name: Test and build
+        if: ${{ !inputs.rollback }}
+        run: |
+          pnpm test
+          pnpm build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_FILES_WORKER_URL: ${{ secrets.VITE_FILES_WORKER_URL }}
+
+      - name: Upload (staging, then swap; the previous version is kept)
+        if: ${{ !inputs.rollback }}
+        run: pnpm exec tsx scripts/deploy-sftp.ts

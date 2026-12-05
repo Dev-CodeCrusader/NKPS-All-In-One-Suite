@@ -4,3 +4,4 @@ packages:
   - 'workers/*'
   - 'services/*'
   - 'supabase/functions/admin-create-user'
+  - "scripts"
