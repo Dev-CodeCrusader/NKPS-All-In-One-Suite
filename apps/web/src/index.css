@@ -1,0 +1,17 @@
+@import '@fontsource/noto-sans/latin-400.css';
+@import '@fontsource/noto-sans/latin-600.css';
+@import '@fontsource/noto-sans-oriya/oriya-400.css';
+@import '@fontsource/noto-sans-oriya/oriya-600.css';
+@import '@fontsource/noto-sans-devanagari/devanagari-400.css';
+@import '@fontsource/noto-sans-devanagari/devanagari-600.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { -webkit-text-size-adjust: 100%; }
+  body { @apply bg-slate-100 text-slate-900 antialiased; padding-bottom: env(safe-area-inset-bottom); }
+  /* Comfortable touch targets on phones */
+  button, select, input, textarea { @apply text-base md:text-sm; }
+}
