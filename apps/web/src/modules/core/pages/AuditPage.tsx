@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { AuditRow } from '@nkps/shared';
 import { RequirePermission } from '../../../access/RequirePermission';
-import { Badge, Button, DataState, Field, PageHeader, Table, inputCls, td, th } from '../../../ui';
+import { Badge, Button, DataState, Field, PageHeader, inputCls, ResponsiveTable } from '../../../ui';
 import { AUDIT_PAGE_SIZE, listAudit, listBranches, listStaff, type AuditFilters } from '../api';
 import { formatDateTime } from '../../../lib/format';
 import { actionLabel, changedKeys } from '../auditDiff';
@@ -79,7 +79,7 @@ export function AuditPage() {
         title="Audit log"
         subtitle="A permanent record of who changed what, and who opened sensitive information. It cannot be edited or deleted. Times are in the branch’s time zone (India time by default)."
       />
-      <div className="mb-4 grid gap-3 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="mb-4 grid gap-3 rounded-lg border border-slate-200 bg-white p-3 grid-cols-2 lg:grid-cols-3">
         <Field label="What">
           <select className={inputCls} value={filters.table ?? ''} onChange={set('table')}>
             <option value="">Everything</option>
@@ -134,48 +134,42 @@ export function AuditPage() {
         emptyText="No records match these filters."
         onRetry={() => void q.refetch()}
       >
-        <Table>
-          <thead>
-            <tr>
-              <th className={th}>When</th>
-              <th className={th}>Who</th>
-              <th className={th}>Action</th>
-              <th className={th}>What</th>
-              <th className={th}>Details</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {q.data?.rows.map((r) => (
-              <tr key={r.id}>
-                <td className={`${td} whitespace-nowrap`}>
+        <ResponsiveTable
+          rows={q.data?.rows ?? []}
+          rowKey={(r) => r.id}
+          columns={[
+            {
+              header: 'When',
+              mobile: 'title',
+              cell: (r) => (
+                <span className="whitespace-nowrap">
                   {formatDateTime(r.created_at, branches.data?.find((b) => b.id === r.branch_id)?.timezone)}
-                </td>
-                <td className={td}>{who(r.actor_staff_id)}</td>
-                <td className={td}>
-                  <Badge
-                    tone={
-                      r.action === 'view'
-                        ? 'amber'
-                        : r.action === 'soft_delete'
-                          ? 'red'
-                          : r.action === 'insert'
-                            ? 'green'
-                            : 'slate'
-                    }
-                  >
-                    {actionLabel(r.action)}
-                  </Badge>
-                </td>
-                <td className={td}>
-                  {r.table_schema}.{r.table_name}
-                </td>
-                <td className={td}>
-                  <Details row={r} />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </Table>
+                </span>
+              ),
+            },
+            { header: 'Who', cell: (r) => who(r.actor_staff_id) },
+            {
+              header: 'Action',
+              cell: (r) => (
+                <Badge
+                  tone={
+                    r.action === 'view'
+                      ? 'amber'
+                      : r.action === 'soft_delete'
+                        ? 'red'
+                        : r.action === 'insert'
+                          ? 'green'
+                          : 'slate'
+                  }
+                >
+                  {actionLabel(r.action)}
+                </Badge>
+              ),
+            },
+            { header: 'What', cell: (r) => `${r.table_schema}.${r.table_name}` },
+            { header: 'Details', cell: (r) => <Details row={r} /> },
+          ]}
+        />
         <div className="mt-3 flex items-center justify-between text-sm text-slate-600">
           <span>
             {total} records · page {page + 1} of {pages}

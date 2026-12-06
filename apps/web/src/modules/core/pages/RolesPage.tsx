@@ -4,7 +4,7 @@ import { roleLabel } from '@nkps/shared';
 import { RequirePermission } from '../../../access/RequirePermission';
 import { useAccess } from '../../../access/AccessProvider';
 import { friendlyError } from '../../../lib/errors';
-import { Badge, DataState, Notice, PageHeader, th } from '../../../ui';
+import { Badge, DataState, Field, Notice, PageHeader, inputCls, th } from '../../../ui';
 import { listPermissions, listRolePermissions, listRoles, setRolePermission } from '../api';
 
 export function RolesPage() {
@@ -15,6 +15,7 @@ export function RolesPage() {
   const links = useQuery({ queryKey: ['role-permissions'], queryFn: listRolePermissions });
   const [error, setError] = useState<string | null>(null);
   const manage = can('core.roles.manage');
+  const [mobileRoleId, setMobileRoleId] = useState('');
 
   const toggle = useMutation({
     mutationFn: (v: { roleId: string; permissionId: string; on: boolean; existingId?: string }) =>
@@ -29,6 +30,10 @@ export function RolesPage() {
 
   const linkOf = new Map((links.data ?? []).map((l) => [`${l.role_id}:${l.permission_id}`, l.id]));
   const modules = [...new Set((perms.data ?? []).map((p) => p.module))];
+  const selected =
+    roles.data?.find((r) => r.id === mobileRoleId) ??
+    roles.data?.find((r) => r.key === 'teacher') ??
+    roles.data?.[0];
   const isLoading = roles.isLoading || perms.isLoading || links.isLoading;
   const err = roles.error ?? perms.error ?? links.error;
 
@@ -52,8 +57,77 @@ export function RolesPage() {
           void links.refetch();
         }}
       >
+        {/* Phone: one role at a time. The full matrix needs a wide screen. */}
+        {selected && (
+          <div className="space-y-4 md:hidden">
+            <Field label="Role">
+              <select
+                className={inputCls}
+                value={selected.id}
+                onChange={(e) => setMobileRoleId(e.target.value)}
+              >
+                {roles.data?.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {roleLabel(r.key, r.display_name)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {selected.key === 'super_admin' && (
+              <Notice kind="info">
+                IT Admin can always do everything, so there is nothing to change here.
+              </Notice>
+            )}
+            {modules.map((m) => (
+              <section key={m} className="rounded-lg border border-slate-200 bg-white">
+                <h3 className="rounded-t-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  {m}
+                </h3>
+                <ul className="divide-y divide-slate-100">
+                  {perms.data
+                    ?.filter((p) => p.module === m)
+                    .map((p) => {
+                      const existing = linkOf.get(`${selected.id}:${p.id}`);
+                      const locked = selected.key === 'super_admin';
+                      return (
+                        <li key={p.id}>
+                          <label className="flex items-start gap-3 px-3 py-2.5">
+                            <input
+                              type="checkbox"
+                              className="mt-1 h-5 w-5 shrink-0"
+                              checked={locked || !!existing}
+                              disabled={
+                                locked ||
+                                !manage ||
+                                (toggle.isPending && toggle.variables?.permissionId === p.id)
+                              }
+                              onChange={(e) =>
+                                toggle.mutate({
+                                  roleId: selected.id,
+                                  permissionId: p.id,
+                                  on: e.target.checked,
+                                  existingId: existing,
+                                })
+                              }
+                            />
+                            <span className="min-w-0">
+                              <span className="break-all font-mono text-xs">{p.key}</span>{' '}
+                              {p.is_sensitive && <Badge tone="amber">Sensitive</Badge>}
+                              {p.description && (
+                                <span className="block text-xs text-slate-500">{p.description}</span>
+                              )}
+                            </span>
+                          </label>
+                        </li>
+                      );
+                    })}
+                </ul>
+              </section>
+            ))}
+          </div>
+        )}
         <div
-          className="overflow-auto rounded-lg border border-slate-200 bg-white"
+          className="hidden overflow-auto rounded-lg border border-slate-200 bg-white md:block"
           style={{ maxHeight: '70vh' }}
         >
           <table className="min-w-full text-sm">

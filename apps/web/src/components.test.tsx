@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { DataState } from './ui';
+import { DataState, ResponsiveTable } from './ui';
 import { RoleBadge } from './shell/RoleBadge';
 import { BranchSelect } from './shell/BranchSwitcher';
 import { NotificationList } from './shell/NotificationBell';
@@ -125,5 +125,48 @@ describe('Odia and Hindi text', () => {
   it('renders as given, without being altered', () => {
     render(<p>ସୁମିତ୍ରା ପଟ୍ଟନାୟକ / अनिता शर्मा</p>);
     expect(screen.getByText('ସୁମିତ୍ରା ପଟ୍ଟନାୟକ / अनिता शर्मा')).toBeTruthy();
+  });
+});
+
+describe('ResponsiveTable', () => {
+  type Row = { id: string; name: string; code: string };
+  const rows: Row[] = [
+    { id: '1', name: 'Bhubaneswar', code: 'B1' },
+    { id: '2', name: 'Daspalla', code: 'B2' },
+  ];
+  const columns = [
+    { header: 'Branch', mobile: 'title' as const, cell: (r: Row) => r.name },
+    { header: 'Code', cell: (r: Row) => r.code },
+    { header: 'Internal', mobile: 'hide' as const, cell: () => 'secret-column' },
+  ];
+  it('renders a table for desktops and a card list for phones, from the same rows', () => {
+    const { container } = render(<ResponsiveTable rows={rows} rowKey={(r) => r.id} columns={columns} />);
+    expect(container.querySelectorAll('table tbody tr')).toHaveLength(2);
+    expect(container.querySelectorAll('ul > li')).toHaveLength(2);
+  });
+  it('shows the title as the card heading, details as label and value, and leaves hidden columns out of the cards', () => {
+    const { container } = render(<ResponsiveTable rows={rows} rowKey={(r) => r.id} columns={columns} />);
+    const card = container.querySelector('ul > li')!;
+    expect(card.textContent).toContain('Bhubaneswar');
+    expect(card.querySelector('dt')?.textContent).toBe('Code');
+    expect(card.querySelector('dd')?.textContent).toBe('B1');
+    expect(card.textContent).not.toContain('secret-column');
+    expect(container.querySelector('table')?.textContent).toContain('secret-column');
+  });
+  it('keeps the row action in both layouts, wired to the right row', () => {
+    const onEdit = vi.fn();
+    const { container } = render(
+      <ResponsiveTable
+        rows={rows}
+        rowKey={(r) => r.id}
+        columns={columns}
+        actions={(r) => <button onClick={() => onEdit(r.id)}>Edit</button>}
+      />,
+    );
+    const cardButtons = container.querySelectorAll('ul button');
+    expect(cardButtons).toHaveLength(2);
+    fireEvent.click(cardButtons[1]!);
+    expect(onEdit).toHaveBeenCalledWith('2');
+    expect(container.querySelectorAll('table button')).toHaveLength(2);
   });
 });

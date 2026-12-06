@@ -218,3 +218,80 @@ export function Table({ children }: { children: ReactNode }) {
 export const th =
   'px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 bg-slate-50 whitespace-nowrap';
 export const td = 'px-3 py-2.5 align-top';
+
+export type Column<T> = {
+  header: string;
+  cell: (row: T) => ReactNode;
+  /** On a phone each row becomes a card: "title" is the heading, "detail" shows as "Header: value", "hide" is left out. */
+  mobile?: 'title' | 'detail' | 'hide';
+  align?: 'right';
+};
+
+/**
+ * A table on a desktop, a list of cards on a phone. Wide tables hide their last columns (and the Edit button)
+ * off-screen at 360 px, so rows are re-laid-out instead of scrolled, with the row's action always visible.
+ */
+export function ResponsiveTable<T>({
+  rows,
+  columns,
+  rowKey,
+  actions,
+}: {
+  rows: T[];
+  columns: Column<T>[];
+  rowKey: (row: T) => string;
+  actions?: (row: T) => ReactNode;
+}) {
+  const titles = columns.filter((c) => c.mobile === 'title');
+  const details = columns.filter((c) => (c.mobile ?? 'detail') === 'detail');
+  return (
+    <>
+      <div className="hidden md:block">
+        <Table>
+          <thead>
+            <tr>
+              {columns.map((c) => (
+                <th key={c.header} className={`${th} ${c.align === 'right' ? 'text-right' : ''}`}>
+                  {c.header}
+                </th>
+              ))}
+              {actions && <th className={th} />}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {rows.map((row) => (
+              <tr key={rowKey(row)}>
+                {columns.map((c) => (
+                  <td key={c.header} className={`${td} ${c.align === 'right' ? 'text-right' : ''}`}>
+                    {c.cell(row)}
+                  </td>
+                ))}
+                {actions && <td className={td}>{actions(row)}</td>}
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </div>
+      <ul className="space-y-3 md:hidden">
+        {rows.map((row) => (
+          <li key={rowKey(row)} className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
+            {titles.map((c) => (
+              <div key={c.header} className="mb-2 min-w-0 break-words font-semibold">
+                {c.cell(row)}
+              </div>
+            ))}
+            <dl className="space-y-1.5 text-sm">
+              {details.map((c) => (
+                <div key={c.header} className="flex gap-3">
+                  <dt className="w-24 shrink-0 text-slate-500">{c.header}</dt>
+                  <dd className="min-w-0 flex-1 break-words">{c.cell(row)}</dd>
+                </div>
+              ))}
+            </dl>
+            {actions && <div className="mt-3 flex flex-wrap gap-2">{actions(row)}</div>}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}

@@ -8,7 +8,8 @@ type AccessState = {
   access: MyAccess | null;
   isLoading: boolean;
   error: unknown;
-  refetch: () => void;
+  /** Resolves once the fresh access data has arrived (so callers can safely navigate afterwards). */
+  refetch: () => Promise<unknown>;
   /** UI-only check. The database enforces every rule regardless. */
   can: (key: string, branchId?: string | null) => boolean;
 };
@@ -16,7 +17,7 @@ const AccessContext = createContext<AccessState>({
   access: null,
   isLoading: true,
   error: null,
-  refetch: () => {},
+  refetch: async () => {},
   can: () => false,
 });
 
@@ -38,7 +39,15 @@ export function AccessProvider({ children }: { children: ReactNode }) {
   );
   const { isLoading, error, refetch } = query;
   const value = useMemo<AccessState>(
-    () => ({ access, isLoading: !!session && isLoading, error, refetch: () => void refetch(), can }),
+    () => ({
+      access,
+      isLoading: !!session && isLoading,
+      error,
+      refetch: async () => {
+        await refetch();
+      },
+      can,
+    }),
     [access, session, isLoading, error, refetch, can],
   );
   return <AccessContext.Provider value={value}>{children}</AccessContext.Provider>;

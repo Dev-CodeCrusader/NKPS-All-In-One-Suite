@@ -45,7 +45,7 @@ export function ChangePasswordPage() {
       setError(friendlyError(flagError));
       return;
     }
-    refetch();
+    await refetch(); // wait for the cleared flag, or the gate would send us straight back here
     navigate('/', { replace: true });
   }
 

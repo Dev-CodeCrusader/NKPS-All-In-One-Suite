@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { roleLabel } from '@nkps/shared';
 import { RequirePermission } from '../../../access/RequirePermission';
 import { useAccess } from '../../../access/AccessProvider';
-import { Badge, Button, DataState, PageHeader, Table, inputCls, td, th } from '../../../ui';
+import { Badge, Button, DataState, PageHeader, inputCls, ResponsiveTable } from '../../../ui';
 import { listBranches, listRoles, listStaff, type StaffWithAssignments } from '../api';
 import { CreateStaffModal, EditStaffModal } from '../components/StaffModals';
 
@@ -73,44 +73,48 @@ export function StaffPage() {
           void roles.refetch();
         }}
       >
-        <Table>
-          <thead>
-            <tr>
-              <th className={th}>Name</th>
-              <th className={th}>Email</th>
-              <th className={th}>Roles</th>
-              <th className={th}>Status</th>
-              {manage && <th className={th} />}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows.map((s) => (
-              <tr key={s.id}>
-                <td className={td}>
+        <ResponsiveTable
+          rows={rows}
+          rowKey={(s) => s.id}
+          columns={[
+            {
+              header: 'Name',
+              mobile: 'title',
+              cell: (s) => (
+                <>
                   <span className="font-semibold">{s.full_name}</span>
-                  {s.employee_code && <span className="block text-xs text-slate-500">{s.employee_code}</span>}
-                </td>
-                <td className={td}>{s.email}</td>
-                <td className={td}>{s.staff_branch_assignments.map(label)}</td>
-                <td className={td}>
+                  {s.employee_code && (
+                    <span className="block text-xs font-normal text-slate-500">{s.employee_code}</span>
+                  )}
+                </>
+              ),
+            },
+            { header: 'Email', cell: (s) => <span className="break-all">{s.email}</span> },
+            { header: 'Roles', cell: (s) => <>{s.staff_branch_assignments.map(label)}</> },
+            {
+              header: 'Status',
+              cell: (s) => (
+                <>
                   {s.active ? <Badge tone="green">Active</Badge> : <Badge tone="red">Inactive</Badge>}
                   {s.must_change_password && (
                     <span className="ml-1">
                       <Badge tone="amber">Temporary password</Badge>
                     </span>
                   )}
-                </td>
-                {manage && (
-                  <td className={td}>
-                    <Button variant="secondary" onClick={() => setEditing(s)}>
-                      Edit
-                    </Button>
-                  </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </Table>
+                </>
+              ),
+            },
+          ]}
+          actions={
+            manage
+              ? (s) => (
+                  <Button variant="secondary" onClick={() => setEditing(s)}>
+                    Edit
+                  </Button>
+                )
+              : undefined
+          }
+        />
       </DataState>
       {creating && (
         <CreateStaffModal

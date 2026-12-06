@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { formatBytes } from '@nkps/shared';
 import { RequirePermission } from '../../../access/RequirePermission';
-import { DataState, PageHeader, Table, td, th } from '../../../ui';
+import { DataState, PageHeader, ResponsiveTable } from '../../../ui';
 import { getStorageUsage, listBranches } from '../api';
 import { StorageCard } from '../components/StorageCard';
 import { UploadTester } from '../components/UploadTester';
@@ -25,28 +25,21 @@ export function StoragePage() {
         emptyText="No files have been uploaded yet."
         onRetry={() => void usage.refetch()}
       >
-        <Table>
-          <thead>
-            <tr>
-              <th className={th}>Branch</th>
-              <th className={th}>Module</th>
-              <th className={th}>File type</th>
-              <th className={`${th} text-right`}>Files</th>
-              <th className={`${th} text-right`}>Size</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows.map((r) => (
-              <tr key={`${r.branch_id}-${r.module}-${r.kind}-${r.storage_tier}`}>
-                <td className={td}>{branches.data?.find((b) => b.id === r.branch_id)?.name ?? '—'}</td>
-                <td className={td}>{r.module}</td>
-                <td className={td}>{r.kind}</td>
-                <td className={`${td} text-right`}>{r.file_count}</td>
-                <td className={`${td} text-right`}>{formatBytes(r.bytes)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </Table>
+        <ResponsiveTable
+          rows={rows}
+          rowKey={(r) => `${r.branch_id}-${r.module}-${r.kind}-${r.storage_tier}`}
+          columns={[
+            {
+              header: 'Branch',
+              mobile: 'title',
+              cell: (r) => branches.data?.find((b) => b.id === r.branch_id)?.name ?? '—',
+            },
+            { header: 'Module', cell: (r) => r.module },
+            { header: 'File type', cell: (r) => r.kind },
+            { header: 'Files', align: 'right', cell: (r) => r.file_count },
+            { header: 'Size', align: 'right', cell: (r) => formatBytes(r.bytes) },
+          ]}
+        />
       </DataState>
     </RequirePermission>
   );

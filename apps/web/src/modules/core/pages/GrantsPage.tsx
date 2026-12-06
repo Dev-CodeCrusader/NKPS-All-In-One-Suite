@@ -11,10 +11,8 @@ import {
   Field,
   Notice,
   PageHeader,
-  Table,
   inputCls,
-  td,
-  th,
+  ResponsiveTable,
 } from '../../../ui';
 import { addGrant, listBranches, listGrants, listPermissions, listStaff, revokeGrant } from '../api';
 
@@ -187,63 +185,54 @@ export function GrantsPage() {
                 emptyText="This person has no extra permissions."
                 onRetry={() => void grants.refetch()}
               >
-                <Table>
-                  <thead>
-                    <tr>
-                      <th className={th}>Permission</th>
-                      <th className={th}>Where</th>
-                      <th className={th}>Ends</th>
-                      <th className={th}>Given by</th>
-                      <th className={th}>Reason</th>
-                      <th className={th} />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {grants.data
-                      ?.filter((g) => !g.deleted_at)
-                      .map((g) => {
-                        const expired = g.expires_at !== null && new Date(g.expires_at) < new Date();
+                <ResponsiveTable
+                  rows={(grants.data ?? []).filter((g) => !g.deleted_at)}
+                  rowKey={(g) => g.id}
+                  columns={[
+                    {
+                      header: 'Permission',
+                      mobile: 'title',
+                      cell: (g) => (
+                        <span className="font-mono text-xs">
+                          {perms.data?.find((p) => p.id === g.permission_id)?.key}
+                        </span>
+                      ),
+                    },
+                    {
+                      header: 'Where',
+                      cell: (g) =>
+                        g.branch_id
+                          ? branches.data?.find((b) => b.id === g.branch_id)?.name
+                          : 'All their branches',
+                    },
+                    {
+                      header: 'Ends',
+                      cell: (g) => {
+                        if (!g.expires_at) return 'No end';
+                        const zone = g.branch_id
+                          ? branches.data?.find((b) => b.id === g.branch_id)?.timezone
+                          : personBranches[0]?.timezone;
                         return (
-                          <tr key={g.id}>
-                            <td className={`${td} font-mono text-xs`}>
-                              {perms.data?.find((p) => p.id === g.permission_id)?.key}
-                            </td>
-                            <td className={td}>
-                              {g.branch_id
-                                ? branches.data?.find((b) => b.id === g.branch_id)?.name
-                                : 'All their branches'}
-                            </td>
-                            <td className={td}>
-                              {g.expires_at ? (
-                                <>
-                                  {formatDateTime(
-                                    g.expires_at,
-                                    g.branch_id
-                                      ? branches.data?.find((b) => b.id === g.branch_id)?.timezone
-                                      : personBranches[0]?.timezone,
-                                  )}{' '}
-                                  {expired && <Badge tone="red">Expired</Badge>}
-                                </>
-                              ) : (
-                                'No end'
-                              )}
-                            </td>
-                            <td className={td}>{name(g.granted_by)}</td>
-                            <td className={td}>{g.reason}</td>
-                            <td className={td}>
-                              <Button
-                                variant="secondary"
-                                onClick={() => revoke.mutate(g.id)}
-                                loading={revoke.isPending && revoke.variables === g.id}
-                              >
-                                Remove
-                              </Button>
-                            </td>
-                          </tr>
+                          <>
+                            {formatDateTime(g.expires_at, zone)}{' '}
+                            {new Date(g.expires_at) < new Date() && <Badge tone="red">Expired</Badge>}
+                          </>
                         );
-                      })}
-                  </tbody>
-                </Table>
+                      },
+                    },
+                    { header: 'Given by', cell: (g) => name(g.granted_by) },
+                    { header: 'Reason', cell: (g) => g.reason },
+                  ]}
+                  actions={(g) => (
+                    <Button
+                      variant="secondary"
+                      onClick={() => revoke.mutate(g.id)}
+                      loading={revoke.isPending && revoke.variables === g.id}
+                    >
+                      Remove
+                    </Button>
+                  )}
+                />
               </DataState>
             </>
           )}

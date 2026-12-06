@@ -26,7 +26,7 @@ export function UserMenu() {
         aria-label="Account menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-400 font-bold text-slate-900"
+        className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-400 font-semibold text-slate-900"
       >
         {initial}
       </button>

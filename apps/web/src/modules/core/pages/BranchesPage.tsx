@@ -4,7 +4,7 @@ import type { Branch } from '@nkps/shared';
 import { RequirePermission } from '../../../access/RequirePermission';
 import { useAccess } from '../../../access/AccessProvider';
 import { friendlyError } from '../../../lib/errors';
-import { Button, DataState, Field, Modal, Notice, PageHeader, Table, inputCls, td, th } from '../../../ui';
+import { Button, DataState, Field, Modal, Notice, PageHeader, inputCls, ResponsiveTable } from '../../../ui';
 import { listBranches, saveBranch, type BranchInput } from '../api';
 
 type Form = {
@@ -149,48 +149,46 @@ export function BranchesPage() {
         emptyText="No branches yet."
         onRetry={() => void q.refetch()}
       >
-        <Table>
-          <thead>
-            <tr>
-              <th className={th}>Branch</th>
-              <th className={th}>Code</th>
-              <th className={th}>Time zone</th>
-              <th className={th}>Location</th>
-              <th className={th}>Geofence</th>
-              {manage && <th className={th} />}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {q.data?.map((b) => (
-              <tr key={b.id}>
-                <td className={`${td} font-semibold`}>{b.name}</td>
-                <td className={td}>{b.code}</td>
-                <td className={td}>{b.timezone}</td>
-                <td className={td}>
-                  {b.latitude !== null && b.longitude !== null ? (
-                    `${b.latitude}, ${b.longitude}`
-                  ) : (
-                    <span className="text-slate-400">Not set</span>
-                  )}
-                </td>
-                <td className={td}>
-                  {b.geofence_radius_m ? (
-                    `${b.geofence_radius_m} m`
-                  ) : (
-                    <span className="text-slate-400">Not set</span>
-                  )}
-                </td>
-                {manage && (
-                  <td className={td}>
-                    <Button variant="secondary" onClick={() => setEditing(b)}>
-                      Edit
-                    </Button>
-                  </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </Table>
+        <ResponsiveTable
+          rows={q.data ?? []}
+          rowKey={(b) => b.id}
+          columns={[
+            {
+              header: 'Branch',
+              mobile: 'title',
+              cell: (b) => <span className="font-semibold">{b.name}</span>,
+            },
+            { header: 'Code', cell: (b) => b.code },
+            { header: 'Time zone', cell: (b) => b.timezone },
+            {
+              header: 'Location',
+              cell: (b) =>
+                b.latitude !== null && b.longitude !== null ? (
+                  `${b.latitude}, ${b.longitude}`
+                ) : (
+                  <span className="text-slate-400">Not set</span>
+                ),
+            },
+            {
+              header: 'Geofence',
+              cell: (b) =>
+                b.geofence_radius_m ? (
+                  `${b.geofence_radius_m} m`
+                ) : (
+                  <span className="text-slate-400">Not set</span>
+                ),
+            },
+          ]}
+          actions={
+            manage
+              ? (b) => (
+                  <Button variant="secondary" onClick={() => setEditing(b)}>
+                    Edit
+                  </Button>
+                )
+              : undefined
+          }
+        />
       </DataState>
       {editing && <BranchForm branch={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
     </RequirePermission>

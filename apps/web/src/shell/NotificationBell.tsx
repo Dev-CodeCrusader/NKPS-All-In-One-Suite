@@ -161,7 +161,7 @@ export function NotificationBell() {
           <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
         </svg>
         {unread > 0 && (
-          <span className="absolute right-0 top-0 min-w-[1.25rem] rounded-full bg-amber-400 px-1 text-center text-xs font-bold text-slate-900">
+          <span className="absolute right-0 top-0 min-w-[1.25rem] rounded-full bg-amber-400 px-1 text-center text-xs font-semibold text-slate-900">
             {unread > 9 ? '9+' : unread}
           </span>
         )}

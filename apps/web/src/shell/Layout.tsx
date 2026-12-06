@@ -13,7 +13,7 @@ export function Layout() {
     <div className="min-h-screen md:flex">
       {/* Desktop sidebar */}
       <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white md:block">
-        <div className="flex h-14 items-center px-4 text-lg font-bold text-brand-700">NKPS Suite</div>
+        <div className="flex h-14 items-center px-4 text-lg font-semibold text-brand-700">NKPS Suite</div>
         <Sidebar />
       </aside>
       {/* Mobile drawer */}
@@ -25,7 +25,7 @@ export function Layout() {
           <div className="absolute inset-0 bg-slate-900/50" aria-hidden />
           <aside className="relative h-full w-72 max-w-[85vw] overflow-y-auto bg-white shadow-xl">
             <div className="flex h-14 items-center justify-between px-4">
-              <span className="text-lg font-bold text-brand-700">NKPS Suite</span>
+              <span className="text-lg font-semibold text-brand-700">NKPS Suite</span>
               <button
                 type="button"
                 aria-label="Close menu"
@@ -63,7 +63,7 @@ export function Layout() {
               <path d="M4 6h16M4 12h16M4 18h16" />
             </svg>
           </button>
-          <span className="font-bold md:hidden">NKPS</span>
+          <span className="font-semibold md:hidden">NKPS</span>
           <div className="ml-auto flex items-center gap-2">
             <BranchSwitcher />
             <NotificationBell />
