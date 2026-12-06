@@ -109,7 +109,7 @@ Repository **Settings, Secrets and variables, Actions, New repository secret** (
 | `DEPLOY_PASSWORD` | Hostinger SSH password |
 | `DEPLOY_PATH` | The subdomain's document root from step 7 |
 
-Then **Actions, "Deploy web app (Hostinger)", Run workflow** (or push to `main`). It runs the tests, builds, uploads to a staging folder, checks the file count, then swaps the new version in. **(not yet tried live)**
+Then **Actions, "Deploy web app (Hostinger)", Run workflow**. To make it deploy automatically on every push to `main` from then on, add a repository **variable** (Settings, Secrets and variables, Actions, **Variables** tab) named `AUTO_DEPLOY` with the value `true`. Until you do, pushes do not try to deploy. It runs the tests, builds, uploads to a staging folder, checks the file count, then swaps the new version in. **(not yet tried live)**
 
 ## 9. Check it works (about ten minutes)
 

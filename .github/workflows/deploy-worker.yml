@@ -7,12 +7,14 @@ on:
 
 jobs:
   deploy:
+    # Automatic on push only after you set the repository variable AUTO_DEPLOY to true (docs/DEPLOY.md).
+    # Starting it by hand with "Run workflow" always works.
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.AUTO_DEPLOY == 'true' }}
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with: { version: 9 }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
