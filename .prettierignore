@@ -9,3 +9,5 @@ apps/web/public
 scripts/e2e/.dist
 scripts/e2e/shots
 scripts/e2e/node_modules
+CLAUDE.md
+README.md
