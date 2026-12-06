@@ -3,7 +3,7 @@ name: Keep Supabase awake
 # If this workflow ever fails you will get an email from GitHub: check the Supabase project.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: '17 3 * * *'
   workflow_dispatch:
 
 jobs:

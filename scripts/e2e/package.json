@@ -1,0 +1,10 @@
+{
+  "name": "nkps-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Optional browser end-to-end check. Kept OUT of the pnpm workspace on purpose: it downloads a ~60 MB headless Chromium.",
+  "dependencies": {
+    "@sparticuz/chromium": "^158.0.0",
+    "puppeteer-core": "^24.0.0"
+  }
+}

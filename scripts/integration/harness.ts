@@ -19,10 +19,15 @@ export type UserName = keyof typeof USERS;
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
 
 /** A Supabase-style access token (HS256) for a person. `expiresInSeconds` can be negative to make an expired one. */
-export function mintJwt(sub: string, opts: { role?: string; expiresInSeconds?: number; secret?: string } = {}): string {
+export function mintJwt(
+  sub: string,
+  opts: { role?: string; expiresInSeconds?: number; secret?: string } = {},
+): string {
   const now = Math.floor(Date.now() / 1000);
   const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub, role: opts.role ?? 'authenticated', aud: 'authenticated', iat: now, exp: now + (opts.expiresInSeconds ?? 3600) })}`;
-  return `${body}.${createHmac('sha256', opts.secret ?? JWT_SECRET).update(body).digest('base64url')}`;
+  return `${body}.${createHmac('sha256', opts.secret ?? JWT_SECRET)
+    .update(body)
+    .digest('base64url')}`;
 }
 export const jwtFor = (user: UserName) => mintJwt(USERS[user]);
 
@@ -34,17 +39,23 @@ export async function startGateway(): Promise<{ url: string; close: () => Promis
       const path = (req.url ?? '/').replace(/^\/rest\/v1/, '') || '/';
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) {
-        if (['host', 'connection', 'content-length', 'accept-encoding'].includes(k) || v === undefined) continue;
+        if (['host', 'connection', 'content-length', 'accept-encoding'].includes(k) || v === undefined)
+          continue;
         headers.set(k, Array.isArray(v) ? v.join(', ') : v);
       }
-      const body = chunks.length && !['GET', 'HEAD'].includes(req.method ?? 'GET') ? Buffer.concat(chunks) : undefined;
+      const body =
+        chunks.length && !['GET', 'HEAD'].includes(req.method ?? 'GET') ? Buffer.concat(chunks) : undefined;
       const upstream = await fetch(POSTGREST_URL + path, { method: req.method, headers, body });
       const out: Record<string, string> = {};
-      upstream.headers.forEach((v, k) => { if (!['transfer-encoding', 'connection', 'content-encoding', 'content-length'].includes(k)) out[k] = v; });
+      upstream.headers.forEach((v, k) => {
+        if (!['transfer-encoding', 'connection', 'content-encoding', 'content-length'].includes(k))
+          out[k] = v;
+      });
       res.writeHead(upstream.status, out);
       res.end(Buffer.from(await upstream.arrayBuffer()));
     } catch (e) {
-      res.writeHead(502); res.end(String(e));
+      res.writeHead(502);
+      res.end(String(e));
     }
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));

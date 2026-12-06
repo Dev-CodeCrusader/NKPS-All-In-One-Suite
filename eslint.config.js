@@ -10,6 +10,8 @@ export default tseslint.config(
       '**/node_modules/**',
       'apps/android/**',
       'apps/web/dev-dist/**',
+      '**/.dist/**',
+      'scripts/e2e/shots/**',
       '**/*.config.js',
     ],
   },

@@ -29,7 +29,8 @@ export function collectLocalFiles(dir: string): string[] {
 
 async function countRemoteFiles(sftp: SftpLike, dir: string): Promise<number> {
   let n = 0;
-  for (const e of await sftp.list(dir)) n += e.type === 'd' ? await countRemoteFiles(sftp, posix.join(dir, e.name)) : 1;
+  for (const e of await sftp.list(dir))
+    n += e.type === 'd' ? await countRemoteFiles(sftp, posix.join(dir, e.name)) : 1;
   return n;
 }
 
@@ -47,7 +48,8 @@ async function moveLiveInto(sftp: SftpLike, root: string, target: string): Promi
 }
 
 async function moveAllInto(sftp: SftpLike, from: string, root: string) {
-  for (const e of await sftp.list(from)) await sftp.rename(posix.join(from, e.name), posix.join(root, e.name));
+  for (const e of await sftp.list(from))
+    await sftp.rename(posix.join(from, e.name), posix.join(root, e.name));
 }
 
 export type DeployResult = { files: number; previousKept: boolean };
@@ -57,7 +59,10 @@ export type DeployResult = { files: number; previousKept: boolean };
  *    upload costs nothing.  2. Move the live files to _previous (for rollback).  3. Move the new files into place.
  * Steps 2 and 3 are renames only, so the gap is a second or two.
  */
-export async function deploy(sftp: SftpLike, opts: { distDir: string; remoteRoot: string; log?: (m: string) => void }): Promise<DeployResult> {
+export async function deploy(
+  sftp: SftpLike,
+  opts: { distDir: string; remoteRoot: string; log?: (m: string) => void },
+): Promise<DeployResult> {
   const log = opts.log ?? (() => {});
   const root = opts.remoteRoot.replace(/\/$/, '');
   const staging = posix.join(root, '_staging');
@@ -72,11 +77,17 @@ export async function deploy(sftp: SftpLike, opts: { distDir: string; remoteRoot
   const madeDirs = new Set<string>();
   for (const file of files) {
     const dir = posix.dirname(file);
-    if (dir !== '.' && !madeDirs.has(dir)) { await sftp.mkdir(posix.join(staging, dir), true); madeDirs.add(dir); }
+    if (dir !== '.' && !madeDirs.has(dir)) {
+      await sftp.mkdir(posix.join(staging, dir), true);
+      madeDirs.add(dir);
+    }
     await sftp.put(join(opts.distDir, ...file.split('/')), posix.join(staging, file));
   }
   const uploaded = await countRemoteFiles(sftp, staging);
-  if (uploaded !== files.length) throw new Error(`Upload check failed: sent ${files.length} files, found ${uploaded}. The live site was not changed.`);
+  if (uploaded !== files.length)
+    throw new Error(
+      `Upload check failed: sent ${files.length} files, found ${uploaded}. The live site was not changed.`,
+    );
 
   log('Switching to the new version…');
   await removeIfExists(sftp, previous);
@@ -87,7 +98,10 @@ export async function deploy(sftp: SftpLike, opts: { distDir: string; remoteRoot
 }
 
 /** Put the previous build back. The build being replaced is kept in _failed for inspection. */
-export async function rollback(sftp: SftpLike, opts: { remoteRoot: string; log?: (m: string) => void }): Promise<void> {
+export async function rollback(
+  sftp: SftpLike,
+  opts: { remoteRoot: string; log?: (m: string) => void },
+): Promise<void> {
   const log = opts.log ?? (() => {});
   const root = opts.remoteRoot.replace(/\/$/, '');
   const previous = posix.join(root, '_previous');

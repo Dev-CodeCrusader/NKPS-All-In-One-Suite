@@ -6,7 +6,10 @@ import { deploy, rollback, type SftpLike } from './deploy-core';
 
 function need(name: string): string {
   const v = process.env[name];
-  if (!v) { console.error(`Missing ${name}. See docs/DEPLOY.md.`); process.exit(1); }
+  if (!v) {
+    console.error(`Missing ${name}. See docs/DEPLOY.md.`);
+    process.exit(1);
+  }
   return v;
 }
 
@@ -15,7 +18,10 @@ const username = need('DEPLOY_USER');
 const remoteRoot = need('DEPLOY_PATH');
 const password = process.env.DEPLOY_PASSWORD;
 const privateKey = process.env.DEPLOY_PRIVATE_KEY;
-if (!password && !privateKey) { console.error('Set DEPLOY_PASSWORD or DEPLOY_PRIVATE_KEY.'); process.exit(1); }
+if (!password && !privateKey) {
+  console.error('Set DEPLOY_PASSWORD or DEPLOY_PRIVATE_KEY.');
+  process.exit(1);
+}
 
 const sftp = new SftpClient();
 try {
@@ -26,8 +32,14 @@ try {
     await rollback(api, { remoteRoot, log });
     console.log('Rolled back to the previous version.');
   } else {
-    const r = await deploy(api, { distDir: resolve(import.meta.dirname, '../apps/web/dist'), remoteRoot, log });
-    console.log(`Deployed ${r.files} files.${r.previousKept ? ' The previous version is kept for rollback.' : ' This was the first deploy, so there is no previous version yet.'}`);
+    const r = await deploy(api, {
+      distDir: resolve(import.meta.dirname, '../apps/web/dist'),
+      remoteRoot,
+      log,
+    });
+    console.log(
+      `Deployed ${r.files} files.${r.previousKept ? ' The previous version is kept for rollback.' : ' This was the first deploy, so there is no previous version yet.'}`,
+    );
   }
 } catch (e) {
   console.error(`Deploy failed: ${e instanceof Error ? e.message : String(e)}`);

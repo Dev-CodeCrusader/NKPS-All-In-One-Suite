@@ -2,7 +2,7 @@ name: Deploy files Worker (Cloudflare)
 on:
   push:
     branches: [main]
-    paths: ["workers/files/**"]
+    paths: ['workers/files/**']
   workflow_dispatch:
 
 jobs:

@@ -2,11 +2,11 @@ name: Deploy web app (Hostinger)
 on:
   push:
     branches: [main]
-    paths: ["apps/web/**", "packages/shared/**", "scripts/deploy-*.ts", "pnpm-lock.yaml"]
+    paths: ['apps/web/**', 'packages/shared/**', 'scripts/deploy-*.ts', 'pnpm-lock.yaml']
   workflow_dispatch:
     inputs:
       rollback:
-        description: "Go back to the previous version instead of deploying"
+        description: 'Go back to the previous version instead of deploying'
         type: boolean
         default: false
 
