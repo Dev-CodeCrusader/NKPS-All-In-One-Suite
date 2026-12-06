@@ -19,7 +19,6 @@ enable_refresh_token_rotation = true
 minimum_password_length = 10
 
 [auth.email]
-enable_signup = false
 enable_confirmations = false
 
 [functions.admin-create-user]

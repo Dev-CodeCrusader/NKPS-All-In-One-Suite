@@ -46,7 +46,7 @@ Easiest: let GitHub do it.
 3. Check: Supabase **Table Editor**, schema `core`: you should see `branches` (2 rows: Bhubaneswar and Daspalla), `roles` (6 rows), `permissions` (about 60 rows), `modules` (7 rows).
 4. Check: **Database, Publications, supabase_realtime** lists `core.notifications`.
 
-Developers can also run `supabase link` then `supabase db push` and `supabase functions deploy admin-create-user` on their own computer.
+Developers can also do it from their own computer with Supabase CLI 3.5.0: `supabase link --project-ref <ref>`, then `supabase db push --remote --yes`, then `supabase functions deploy admin-create-user --use-api --yes`. (`--remote` is needed because the CLI targets a local database by default, and `--yes` because it will not change a hosted project without it.)
 
 ## 4. The first IT Admin
 
@@ -135,6 +135,7 @@ Then **Actions, "Deploy web app (Hostinger)", Run workflow**. To make it deploy 
 | Sign-in works but every screen says "not allowed" or "schema" | Step 1.3: `core` is not in **Exposed schemas**. |
 | Blank page after a deploy, console mentions "Content Security Policy" | A new address (custom Worker domain) needs adding to `.htaccess`. To debug, rename the `Content-Security-Policy` header there to `Content-Security-Policy-Report-Only`, deploy, find the blocked address in the browser console, then rename it back. |
 | Uploads fail at the last step | R2 **CORS** (step 5.2) does not list the site address, or the Worker secrets are missing. |
+| The step 3 workflow fails | Open the failed run, click the red step, and read the last lines. "Access token" / "unauthorized": `SUPABASE_ACCESS_TOKEN` is wrong or expired. "password authentication failed": `SUPABASE_DB_PASSWORD` is wrong (reset it under Project Settings, Database). "network is unreachable" or an address starting `[2...`: the runner cannot reach the database over IPv6; send the developer the log. "Project ref" errors: `SUPABASE_PROJECT_REF` must be only the short code from the project URL. |
 | "No access yet" after sign-in | The login exists but has no staff record, or its assignments have ended. Check **Staff**. |
 | The site stopped working after a quiet week | Supabase pauses idle free projects. The daily keep-awake workflow prevents it; check **Actions, Keep Supabase awake** is green. GitHub switches scheduled workflows off after 60 days with no repository activity, so make any small commit now and then, and un-pause the project in the Supabase dashboard if needed. |
 

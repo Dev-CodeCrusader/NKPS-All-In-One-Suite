@@ -105,7 +105,7 @@ Environment variables are listed in `.env.example`; production values go in GitH
 - **Edge Function `admin-create-user`:** type-checked with real Deno and its logic unit-tested, but never invoked end to end. Its database half (`admin_create_staff`) is tested.
 - **Cloudflare R2:** simulated in the browser rig (the Content-Security-Policy check did run against the real R2 address). Presigned-URL signing was checked structurally, not accepted by real R2.
 - **Hostinger / LiteSpeed:** `.htaccess` was run under real Apache 2.4 (routing, HTTPS redirect, caching, headers, 404 for missing files). Hostinger's server is LiteSpeed; the directives used are standard but this is the first thing to check after deploy. The SFTP deploy and rollback were run against a real OpenSSH SFTP server, not Hostinger.
-- **GitHub Actions:** YAML validated, workflows never run. `supabase db push` and `functions deploy` untried.
+- **GitHub Actions:** YAML validated, workflows never run except `deploy-supabase.yml`, which failed on its first live run (2026-12-06). Cause found by reproducing locally with the real CLI: Supabase CLI 3.x pushes to a local database unless `--remote` is given and needs `--yes` to change a hosted project. Fixed and the CLI version is now pinned (3.5.0); the migrations themselves were pushed through the real CLI to a local Postgres and applied cleanly. `functions deploy` is still untried against a real project.
 - **Phones:** layout was checked in headless Chromium at 360 px, not on a real Android or iPhone. The install prompt, offline start and the "new version available" prompt were not exercised.
 - **Not exercised on any real database:** `scripts/seed-admin.ts` against real Supabase Auth.
 

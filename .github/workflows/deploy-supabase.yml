@@ -14,9 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
-        with: { version: latest }
-      - run: supabase link --project-ref "$PROJECT_REF"
+        # Pinned on purpose: the CLI changed its defaults between major versions (3.x pushes to a LOCAL database unless
+        # told --remote, and refuses to change a hosted project without --yes). This is the version it was tested with.
+        with: { version: 3.5.0 }
+      - run: supabase link --project-ref "$PROJECT_REF" --yes
       - name: Apply migrations
-        run: supabase db push
+        run: supabase db push --remote --yes
       - name: Deploy the Edge Function
-        run: supabase functions deploy admin-create-user --project-ref "$PROJECT_REF"
+        run: supabase functions deploy admin-create-user --project-ref "$PROJECT_REF" --use-api --yes
