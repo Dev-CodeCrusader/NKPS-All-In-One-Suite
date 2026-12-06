@@ -143,7 +143,10 @@ export function NotificationBell() {
         type="button"
         aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'}
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setOpen((v) => !v);
+          void refetch(); // opening the bell always asks again, so it is right even if live updates dropped
+        }}
         className="relative -m-1 rounded-md p-2.5 text-white hover:bg-white/10"
       >
         <svg
