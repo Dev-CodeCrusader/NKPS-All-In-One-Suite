@@ -20,6 +20,9 @@ const browser: Browser = await puppeteer.launch({
   headless: 'shell',
 });
 const problems: string[] = [];
+let r2Mode: 'ok' | 'deny' | 'blocked' | 'nobucket' | 'workerdown' = 'ok';
+const xmlError = (code: string) =>
+  `<?xml version="1.0"?><Error><Code>${code}</Code><Message>simulated</Message></Error>`;
 
 async function open(viewport: typeof MOBILE | typeof DESKTOP, label: string): Promise<Page> {
   const ctx = await browser.createBrowserContext();
@@ -28,7 +31,8 @@ async function open(viewport: typeof MOBILE | typeof DESKTOP, label: string): Pr
   page.on('console', (m) => {
     const t = m.text();
     if (/websocket|realtime/i.test(t)) return; // no Realtime server in this rig
-    if (label === 'S1' && /status of 400/.test(t)) return; // the deliberate wrong-password attempt
+    if (label === 'S1' && /status of 400/.test(t)) return;
+    if (r2Mode !== 'ok') return; // failures injected on purpose by the S6 scenario // the deliberate wrong-password attempt
     if (m.type() === 'error' || /content security policy/i.test(t))
       problems.push(`[${label}] console: ${t.slice(0, 200)}`);
   });
@@ -46,6 +50,7 @@ async function open(viewport: typeof MOBILE | typeof DESKTOP, label: string): Pr
   await page.setRequestInterception(true);
   page.on('request', async (req) => {
     const u = new URL(req.url());
+    if (r2Mode === 'workerdown' && u.pathname === '/files/upload-url') return req.abort('failed');
     if (!u.hostname.endsWith('r2.cloudflarestorage.com')) return req.continue();
     const cors = {
       'access-control-allow-origin': ORIGIN,
@@ -53,6 +58,19 @@ async function open(viewport: typeof MOBILE | typeof DESKTOP, label: string): Pr
       'access-control-allow-headers': 'content-type',
     };
     if (req.method() === 'OPTIONS') return req.respond({ status: 204, headers: cors });
+    if (req.method() === 'PUT' && r2Mode === 'blocked') return req.abort('failed'); // what a CORS or CSP block looks like to the page
+    if (req.method() === 'PUT' && r2Mode === 'deny')
+      return req.respond({
+        status: 403,
+        headers: { ...cors, 'content-type': 'application/xml' },
+        body: xmlError('AccessDenied'),
+      });
+    if (req.method() === 'PUT' && r2Mode === 'nobucket')
+      return req.respond({
+        status: 404,
+        headers: { ...cors, 'content-type': 'application/xml' },
+        body: xmlError('NoSuchBucket'),
+      });
     if (req.method() === 'PUT') {
       const puts = await page.evaluate(() => (window as unknown as { __puts: { size: number }[] }).__puts);
       r2Objects.set(u.pathname.slice(1), puts[puts.length - 1]!.size);
@@ -85,6 +103,18 @@ async function attachBigPhoto(page: Page): Promise<number> {
     input.files = dt.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
     return w.__photo.size;
+  });
+}
+
+/** A tiny unique PDF-typed file (so it is never treated as a duplicate), chosen as a plain document. */
+async function attachSmallDocument(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const bytes = crypto.getRandomValues(new Uint8Array(2000));
+    const input = document.querySelector('input[type=file]') as HTMLInputElement;
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], 'doc.pdf', { type: 'application/pdf' }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
 const shot = (page: Page, name: string) => page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true });
@@ -455,6 +485,65 @@ try {
     afterText.includes('photo') && afterText.includes('core'),
   );
   await shot(p, '33-storage-usage-desktop');
+
+  // ---------------------------------------------------------------- S6 storage failures explain themselves
+  const clickUpload = () =>
+    p.evaluate(() =>
+      [...document.querySelectorAll('button')].find((b) => b.textContent === 'Upload')!.click(),
+    );
+  const tryUpload = async (mode: typeof r2Mode) => {
+    r2Mode = mode;
+    await attachSmallDocument(p);
+    await clickUpload();
+    await settle(p, 1500);
+    return text(p);
+  };
+  // the Type selector defaults to "photo"; switch it to "document" so a small PDF is sent unchanged
+  await p.evaluate(() => {
+    for (const s of document.querySelectorAll('select'))
+      if ([...s.options].some((o) => o.value === 'document')) {
+        s.value = 'document';
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+  });
+  let t6 = await tryUpload('deny');
+  check(
+    'S6 R2 refusing the key says so, in plain words',
+    t6.includes('Storage refused the upload'),
+    t6.slice(-400),
+  );
+  check(
+    'S6 ...and shows IT Admin the technical reason (AccessDenied)',
+    t6.includes('Technical detail for IT Admin') && t6.includes('403 AccessDenied'),
+  );
+  await shot(p, '40-storage-error-denied');
+  t6 = await tryUpload('nobucket');
+  check(
+    'S6 a missing bucket is named as the problem',
+    t6.includes('could not find the bucket') && t6.includes('NoSuchBucket'),
+    t6.slice(-300),
+  );
+  t6 = await tryUpload('blocked');
+  check(
+    'S6 a CORS or security-rule block points at the bucket CORS setting',
+    t6.includes('could not be sent to storage') && t6.includes('CORS'),
+    t6.slice(-300),
+  );
+  check('S6 ...and never shows a signed link', !/X-Amz|Signature=/.test(t6));
+  t6 = await tryUpload('workerdown');
+  check(
+    'S6 an unreachable file service points at the Worker’s allowed website',
+    t6.includes('file service could not be reached') && t6.includes('ALLOWED_ORIGINS'),
+    t6.slice(-300),
+  );
+  await shot(p, '41-storage-error-worker');
+  t6 = await tryUpload('ok');
+  check(
+    'S6 after the cause is fixed, the same screen uploads normally',
+    t6.includes('Uploaded.'),
+    t6.slice(-300),
+  );
+  r2Mode = 'ok';
 
   // PWA
   const pwa = await p.evaluate(async () => {

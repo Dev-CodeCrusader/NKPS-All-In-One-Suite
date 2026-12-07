@@ -16,12 +16,14 @@ export function UploadTester() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<UploadResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<string | null>(null);
   const [link, setLink] = useState<string | null>(null);
 
   async function upload() {
     if (!file) return;
     setBusy(true);
     setError(null);
+    setDetail(null);
     setResult(null);
     setLink(null);
     try {
@@ -30,6 +32,7 @@ export function UploadTester() {
       await qc.invalidateQueries({ queryKey: ['storage-usage'] });
     } catch (e) {
       setError(friendlyError(e));
+      setDetail((e as { detail?: string }).detail ?? null);
     }
     setBusy(false);
   }
@@ -53,7 +56,14 @@ export function UploadTester() {
         {!activeBranchId && 'Choose a branch at the top first.'}
       </p>
       <div className="space-y-3">
-        {error && <Notice kind="error">{error}</Notice>}
+        {error && (
+          <Notice kind="error">
+            {error}
+            {detail && (
+              <p className="mt-2 break-words font-mono text-xs">Technical detail for IT Admin: {detail}</p>
+            )}
+          </Notice>
+        )}
         <Field label="File">
           <input
             className={inputCls}

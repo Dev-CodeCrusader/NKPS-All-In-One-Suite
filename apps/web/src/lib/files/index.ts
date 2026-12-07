@@ -1,6 +1,7 @@
 import { DEFAULT_UPLOAD_LIMITS, type UploadLimits } from '@nkps/shared';
 import { env } from '../env';
 import { UserFacingError } from '../errors';
+import { explainNetworkFailure, explainPutFailure, type StorageStep } from './diagnose';
 import { core, supabase } from '../supabase';
 import { compressImage } from './compress';
 import { sha256Hex } from './hash';
@@ -20,15 +21,25 @@ async function token(): Promise<string> {
   return data.session.access_token;
 }
 
-async function worker<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${env.filesWorkerUrl}${path}`, {
-    ...init,
-    headers: {
-      ...(init.headers ?? {}),
-      Authorization: `Bearer ${await token()}`,
-      'Content-Type': 'application/json',
-    },
-  });
+async function worker<T>(path: string, init: RequestInit = {}, step: StorageStep = 'link'): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${env.filesWorkerUrl}${path}`, {
+      ...init,
+      headers: {
+        ...(init.headers ?? {}),
+        Authorization: `Bearer ${await token()}`,
+        'Content-Type': 'application/json',
+      },
+    });
+  } catch (e) {
+    if (e instanceof UserFacingError) throw e;
+    throw explainNetworkFailure(
+      step,
+      new URL(env.filesWorkerUrl).host,
+      e instanceof Error ? e.message : String(e),
+    );
+  }
   const body = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) throw new UserFacingError(body.error ?? 'The file service is not available. Try again.');
   return body;
@@ -69,11 +80,17 @@ export const uploadFile = createUploader({
   getUploadTarget: (fileId) =>
     worker<UploadTarget>('/upload-url', { method: 'POST', body: JSON.stringify({ fileId }) }),
   put: async (target, blob) => {
-    const res = await fetch(target.url, { method: target.method, headers: target.headers, body: blob });
-    if (!res.ok) throw new Error(`R2 answered ${res.status}`);
+    const host = new URL(target.url).host; // host only: the rest of the link is a signature and is never shown
+    let res: Response;
+    try {
+      res = await fetch(target.url, { method: target.method, headers: target.headers, body: blob });
+    } catch (e) {
+      throw explainNetworkFailure('put', host, e instanceof Error ? e.message : String(e));
+    }
+    if (!res.ok) throw explainPutFailure(res.status, await res.text().catch(() => ''), host);
   },
   confirm: async (fileId) => {
-    await worker('/confirm-upload', { method: 'POST', body: JSON.stringify({ fileId }) });
+    await worker('/confirm-upload', { method: 'POST', body: JSON.stringify({ fileId }) }, 'confirm');
   },
 });
 
