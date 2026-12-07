@@ -3,8 +3,9 @@
 // Scans user-facing source for a straight apostrophe inside a word (don't) and straight double quotes in JSX text.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const roots = ['apps/web/src', 'workers/files/src', 'supabase/functions'];
 const skip = /(\.test\.|node_modules|\.d\.ts$)/;
 const problems = [];

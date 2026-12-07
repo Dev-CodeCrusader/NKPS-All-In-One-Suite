@@ -1,0 +1,11 @@
+# Keep text files as LF in every checkout, so Prettier's "lf" setting passes on Windows too.
+* text=auto eol=lf
+
+# Binary assets: never convert line endings.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
