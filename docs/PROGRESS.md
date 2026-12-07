@@ -5,7 +5,7 @@ Update this file at the end of every session. Keep it short and factual.
 ## Status
 | Milestone | Status | Last updated | Notes |
 |---|---|---|---|
-| M0 Foundation | **built and tested locally; not yet deployed** | 2026-12-08 | Re-verified 2026-12-08 on Windows: migrations apply on an empty PostgreSQL, 116 RLS checks pass, 134 unit tests, 33 integration tests, lint, typecheck and the production build all pass. The live checks still need the real Supabase, Cloudflare and Hostinger accounts: follow `docs/DEPLOY.md`, then section 9. See "Not verified" under Known issues. |
+| M0 Foundation | **built and tested locally; not yet deployed** | 2026-12-06 | All acceptance items are built and tested here. The live checks need the real Supabase, Cloudflare and Hostinger accounts: follow `docs/DEPLOY.md`, then `docs/DEPLOY.md` section 9. See "Not verified" under Known issues. |
 | M1 Local Agent skeleton | not started | | |
 | M2 Print Service | not started | | |
 | M3 Attendance (web and rules) | not started | | |
@@ -29,8 +29,6 @@ Update this file at the end of every session. Keep it short and factual.
 - **Worker** `workers/files`: `POST /upload-url`, `POST /confirm-upload`, `GET /download-url/:fileId`; asks `core.authorize_file` with the user's own token; links last 60 to 120 seconds.
 - **Web app:** shell (sidebar and drawer, top bar, branch switcher, notification bell with live updates, user menu), sign-in, forced password change, installable PWA with an update prompt, module registry with automatic discovery, and the IT Admin screens: Home (storage card, test notification), Branches, Staff, Roles matrix, Per-user permissions, Modules, Settings, Audit log, Storage (with an upload tester). Upload helper `uploadFile(file, { bucket, kind })` (photos to small WebP plus 96 px thumbnail, scans to JPEG, hash, de-dupe).
 - **Deploy:** `deploy-web.yml` (SFTP, staging then swap, previous version kept, one-click rollback), `.htaccess`, daily `keep-alive.yml`, manual `deploy-supabase.yml` and `deploy-worker.yml`, `docs/DEPLOY.md`, `docs/ADDING-A-MODULE.md`.
-- **Verification (2026-12-08, Windows):** fresh migrations + the "no table without RLS / no function open to anon" check + 116 RLS assertions passed against a real PostgreSQL; 20 web API integration tests and 13 files-Worker integration tests passed against real PostgREST with JWT checking; all 134 unit/component tests, ESLint, Prettier, the typography check, TypeScript and the production PWA build passed.
-- **Storage diagnostics:** the Storage test card reports which step failed (link, PUT to R2, confirm) in plain words, with IT Admin detail that never includes a signed link or key (commit `e34c1d9`).
 
 ### M0: pending (belongs to later milestones, not forgotten)
 - Archive tier retrieval, the 30-day purge of deleted files, cleanup of uploads never confirmed, content-type sniffing of uploads, audit-log retention: **M13**.
@@ -62,8 +60,6 @@ Update this file at the end of every session. Keep it short and factual.
 | 2026-12-06 | M0 | Added `core.notification_channels` and `staff.must_change_password`; `notifications.staff_id` is the recipient. | The spec says channel configuration is a table; first-login password change needs a flag. |
 | 2026-12-06 | M0 | `staff`, `roles`, `permissions`, `modules` and `branches` have no `branch_id` (a person or definition spans branches). Every table holding branch data does: files, events, audit_log, notifications, settings, user_permissions, branch_modules, staff_branch_assignments. | A person can belong to two branches. |
 | 2026-12-06 | M0 | Settings are school-wide in the screen; the table already supports a per-branch override. | Keeps M0 small; `get_setting(key, branch)` already prefers the override. |
-| 2026-12-08 | M0 | The typography checker resolves its root with `fileURLToPath(new URL('..', import.meta.url))` instead of `.pathname`. | On Windows `.pathname` returns `/C:/...`, which made `pnpm lint` fail with `ENOENT: C:\C:\...`; `fileURLToPath` is correct on every platform. |
-| 2026-12-08 | M0 | Ran Prettier on the storage-diagnostics files added in `e34c1d9` and added `.gitattributes` with `* text=auto eol=lf`. | Five of those files had CRLF line endings, so the `prettier --check` step failed on Windows. Pinning LF in every checkout keeps Prettier, ESLint and the scripts identical on Windows and Linux. |
 
 ## Open questions for the school
 1. **Real latitude, longitude and geofence radius** for each branch (enter them under Branches). Needed for M3.
@@ -81,7 +77,7 @@ Needs Node 20+ and pnpm 9 (`npm i -g pnpm@9`).
 pnpm install
 pnpm lint            # ESLint, Prettier, typography check
 pnpm typecheck
-pnpm test            # unit and component tests (134)
+pnpm test            # unit and component tests (121)
 pnpm build           # needs VITE_* variables, see .env.example
 ```
 
@@ -95,8 +91,6 @@ scripts/e2e/run.sh                        # optional real-browser check at 360 p
 ```
 
 PostgREST: https://github.com/PostgREST/postgrest/releases (v12.2.3 used). `scripts/db/reset.sh` and the test scripts **drop everything** in `DATABASE_URL`'s database. Never point them at production.
-
-The database scripts are bash. On Windows without Git Bash/WSL, run the same files with `psql` from a local PostgreSQL 16+ install, in this order: `supabase/tests/shim/00_supabase_shim.sql`, every `supabase/migrations/*.sql`, then `supabase/tests/rls.sql`. The 2026-12-08 verification above was done this way. On Windows, PostgREST also needs the PostgreSQL `bin` folder (for `libpq.dll` and friends) on `PATH`.
 
 Local web development: copy `.env.example` to `apps/web/.env.local` (the `VITE_` lines) and run `pnpm --filter @nkps/web dev`.
 
