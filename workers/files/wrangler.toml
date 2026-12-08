@@ -5,5 +5,5 @@ main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
 [vars]
-SUPABASE_URL = "https://YOUR-PROJECT-REF.supabase.co"
+SUPABASE_URL = "https://https://klhxwkpdppsfvuqkmqdo.supabase.co"
 ALLOWED_ORIGINS = "https://suite.nkps.in,http://localhost:5173"
