@@ -1,5 +1,5 @@
 /**
- * Permission keys, mirrored from the seed in supabase/migrations/0006_seed_reference_data.sql.
+ * Permission keys, mirrored from the permission seeds in supabase/migrations (0006, 0008, ...).
  * A test fails if this list and the SQL seed drift apart. Later milestones add keys here AND in a migration.
  * Pattern: <module>.<resource>.<action>   (print.manage is the one two-part key, named in the Plan, section 4.3)
  */
@@ -17,6 +17,8 @@ export const PERMISSION_KEYS = [
   'core.files.read',
   'core.files.upload',
   'core.files.manage',
+  'core.agents.view',
+  'core.agents.manage',
   'attendance.own.view',
   'attendance.own.checkin',
   'attendance.branch.view',

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -22,13 +22,21 @@ const seed = readFileSync(
 
 describe('shared stays in step with the SQL seed', () => {
   it('has exactly the permission keys the database seeds', () => {
-    const block = seed.slice(
-      seed.indexOf('insert into core.permissions'),
-      seed.indexOf('-- Role -> permission bundles'),
-    );
-    const sqlKeys = [...block.matchAll(/^\s+\('([a-z_.]+)',\s+'[a-z]+',/gm)].map((m) => m[1]).sort();
+    // Every migration may add keys with `insert into core.permissions ... on conflict`.
+    const dir = resolve(__dirname, '../../../supabase/migrations');
+    const sqlKeys: string[] = [];
+    for (const file of readdirSync(dir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort()) {
+      const sql = readFileSync(resolve(dir, file), 'utf8');
+      for (const block of sql.split('insert into core.permissions').slice(1)) {
+        const body = block.slice(0, block.indexOf('on conflict'));
+        sqlKeys.push(...[...body.matchAll(/^\s+\('([a-z_.]+)',\s+'[a-z]+',/gm)].map((m) => m[1] as string));
+      }
+    }
     expect(sqlKeys.length).toBeGreaterThan(50);
-    expect([...PERMISSION_KEYS].sort()).toEqual(sqlKeys);
+    expect(new Set(sqlKeys).size).toBe(sqlKeys.length); // no key seeded twice
+    expect([...PERMISSION_KEYS].sort()).toEqual([...sqlKeys].sort());
   });
   it('has exactly the roles and modules the database seeds', () => {
     const roles = [
@@ -108,5 +116,42 @@ describe('file helpers', () => {
     expect(formatBytes(1536)).toBe('1.5 KB');
     expect(formatBytes(4 * 1024 * 1024)).toBe('4.0 MB');
     expect(formatBytes(10 * 1024 ** 3)).toBe('10.0 GB');
+  });
+});
+
+import {
+  agentState,
+  agentLoginEmail,
+  formatPairingCode,
+  isValidPairingCode,
+  isFinalJobStatus,
+  normalizePairingCode,
+  PAIRING_ALPHABET,
+} from './index';
+
+describe('agents', () => {
+  it('works out what the portal shows for each agent', () => {
+    expect(agentState({ status: 'pending', online: false })).toBe('waiting');
+    expect(agentState({ status: 'active', online: true })).toBe('online');
+    expect(agentState({ status: 'active', online: false })).toBe('offline');
+    expect(agentState({ status: 'active', online: null })).toBe('offline');
+    expect(agentState({ status: 'revoked', online: true })).toBe('revoked');
+  });
+  it('reads pairing codes the way the database does', () => {
+    expect(normalizePairingCode(' abcde-fgh23 ')).toBe('ABCDEFGH23');
+    expect(formatPairingCode('abcdefgh23')).toBe('ABCDE-FGH23');
+    expect(isValidPairingCode('ABCDE-FGH23')).toBe(true);
+    expect(isValidPairingCode('abcdefgh23')).toBe(true);
+    expect(isValidPairingCode('ABCDE-FGH2')).toBe(false); // too short
+    expect(isValidPairingCode('ABCDE-FGH2O')).toBe(false); // O is not in the alphabet
+    expect(PAIRING_ALPHABET).toHaveLength(32);
+    for (const bad of ['0', 'O', '1', 'I']) expect(PAIRING_ALPHABET).not.toContain(bad);
+  });
+  it('knows which job states are final', () => {
+    expect(['done', 'failed', 'cancelled'].every((s) => isFinalJobStatus(s as never))).toBe(true);
+    expect(['queued', 'claimed', 'running'].some((s) => isFinalJobStatus(s as never))).toBe(false);
+  });
+  it('builds the agent login address from its id', () => {
+    expect(agentLoginEmail('abc')).toBe('agent-abc@agents.nkps.in');
   });
 });

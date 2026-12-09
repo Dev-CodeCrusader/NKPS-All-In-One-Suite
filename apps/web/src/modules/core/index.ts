@@ -21,6 +21,7 @@ const core: ModuleDef = {
     { path: 'admin/settings', element: page(() => import('./pages/SettingsPage'), 'SettingsPage') },
     { path: 'admin/audit', element: page(() => import('./pages/AuditPage'), 'AuditPage') },
     { path: 'admin/storage', element: page(() => import('./pages/StoragePage'), 'StoragePage') },
+    { path: 'admin/agents', element: page(() => import('./pages/AgentsPage'), 'AgentsPage') },
   ],
   menu: [
     { label: 'Home', to: '/' },
@@ -42,6 +43,7 @@ const core: ModuleDef = {
     { label: 'Settings', to: '/admin/settings', permission: 'core.settings.manage', group: 'Administration' },
     { label: 'Audit log', to: '/admin/audit', permission: 'core.audit.view', group: 'Administration' },
     { label: 'Storage', to: '/admin/storage', permission: 'core.storage.view', group: 'Administration' },
+    { label: 'Local agents', to: '/admin/agents', permission: 'core.agents.view', group: 'Administration' },
   ],
   permissions: [
     'core.branches.view',
@@ -57,6 +59,8 @@ const core: ModuleDef = {
     'core.files.read',
     'core.files.upload',
     'core.files.manage',
+    'core.agents.view',
+    'core.agents.manage',
   ],
 };
 

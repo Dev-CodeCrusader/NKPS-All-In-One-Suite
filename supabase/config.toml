@@ -23,3 +23,10 @@ enable_confirmations = false
 
 [functions.admin-create-user]
 verify_jwt = true
+
+# Agents have no signed-in user yet when they call these two: the pairing code / agent credential is the proof.
+[functions.agent-register]
+verify_jwt = false
+
+[functions.agent-auth]
+verify_jwt = false

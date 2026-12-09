@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
-const roots = ['apps/web/src', 'workers/files/src', 'supabase/functions'];
+const roots = ['apps/web/src', 'workers/files/src', 'supabase/functions', 'agent/src'];
 const skip = /(\.test\.|node_modules|\.d\.ts$)/;
 const problems = [];
 

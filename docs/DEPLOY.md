@@ -1,4 +1,4 @@
-# Deploying NKPS Suite (M0)
+# Deploying NKPS Suite (M0, plus the Local Agent from M1: see `docs/AGENT.md`)
 
 Everything here uses free plans. Follow the steps in order. Each step says how to check it worked.
 Anything marked **(not yet tried live)** was built and tested here, but this guide has not been followed on the real accounts, so tell the developer straight away if a screen looks different from what is described.
@@ -42,11 +42,11 @@ Authentication section of the dashboard:
 Easiest: let GitHub do it.
 
 1. In GitHub, repository **Settings, Secrets and variables, Actions**, add: `SUPABASE_ACCESS_TOKEN` (supabase.com, Account, Access Tokens), `SUPABASE_PROJECT_REF` (the `abcdxyz` part of the URL), `SUPABASE_DB_PASSWORD`.
-2. **Actions, "Deploy database and Edge Function (manual)", Run workflow.** It applies every file in `supabase/migrations` and deploys `admin-create-user`. **(not yet tried live)**
+2. **Actions, "Deploy database and Edge Functions (manual)", Run workflow.** It applies every file in `supabase/migrations` and deploys `admin-create-user`, `agent-register` and `agent-auth` (the last two without a sign-in check, because an agent has no login until it pairs). **(not yet tried live)**
 3. Check: Supabase **Table Editor**, schema `core`: you should see `branches` (2 rows: Bhubaneswar and Daspalla), `roles` (6 rows), `permissions` (about 60 rows), `modules` (7 rows).
 4. Check: **Database, Publications, supabase_realtime** lists `core.notifications`.
 
-Developers can also do it from their own computer with Supabase CLI 3.5.0: `supabase link --project-ref <ref>`, then `supabase db push --remote --yes`, then `supabase functions deploy admin-create-user --use-api --yes`. (`--remote` is needed because the CLI targets a local database by default, and `--yes` because it will not change a hosted project without it.)
+Developers can also do it from their own computer with Supabase CLI 3.5.0: `supabase link --project-ref <ref>`, then `supabase db push --remote --yes`, then `supabase functions deploy admin-create-user --use-api --yes` (and the same for `agent-register` and `agent-auth`, adding `--no-verify-jwt`). (`--remote` is needed because the CLI targets a local database by default, and `--yes` because it will not change a hosted project without it.)
 
 ## 4. The first IT Admin
 

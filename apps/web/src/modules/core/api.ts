@@ -1,10 +1,13 @@
 import { FunctionsHttpError } from '@supabase/supabase-js';
 import type {
+  AgentJob,
+  AgentOverview,
   Assignment,
   AuditRow,
   Branch,
   BranchModule,
   ModuleRow,
+  NewAgent,
   Permission,
   Role,
   RolePermission,
@@ -200,4 +203,38 @@ export const saveSetting = (id: string, value: unknown) =>
 export async function sendTestNotification(): Promise<void> {
   const { error } = await core().rpc('send_test_notification');
   if (error) throw error;
+}
+
+// ---- Local Agents (M1) ------------------------------------------------------------------------------------------
+export const listAgents = () =>
+  must<AgentOverview[]>(core().from('agent_overview').select('*').order('name'));
+
+export const listAgentJobs = (agentId: string, limit = 15) =>
+  must<AgentJob[]>(
+    core()
+      .from('agent_jobs')
+      .select('*')
+      .or(`agent_id.eq.${agentId},target_agent_id.eq.${agentId}`)
+      .order('created_at', { ascending: false })
+      .limit(limit),
+  );
+
+async function rpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  const { data, error } = await core().rpc(name, args);
+  if (error) throw error;
+  return data as T;
+}
+
+/** The pairing code in the answer is shown once and is never stored in clear. */
+export const createAgent = (branchId: string, name: string) =>
+  rpc<NewAgent>('create_agent', { p_branch_id: branchId, p_name: name });
+export const newPairingCode = (agentId: string) => rpc<NewAgent>('new_pairing_code', { p_agent_id: agentId });
+export const revokeAgent = (agentId: string) => rpc<null>('revoke_agent', { p_agent_id: agentId });
+export const sendPing = (agentId: string) => rpc<string>('send_agent_ping', { p_agent_id: agentId });
+export const cancelAgentJob = (jobId: string) => rpc<string>('cancel_agent_job', { p_job_id: jobId });
+
+export async function getAgentJob(jobId: string): Promise<AgentJob | null> {
+  const { data, error } = await core().from('agent_jobs').select('*').eq('id', jobId).maybeSingle();
+  if (error) throw error;
+  return (data as AgentJob | null) ?? null;
 }

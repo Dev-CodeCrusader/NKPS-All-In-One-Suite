@@ -1,5 +1,5 @@
-name: Deploy database and Edge Function (manual)
-# Applies supabase/migrations to the hosted project and deploys admin-create-user. Run it by hand, on purpose.
+name: Deploy database and Edge Functions (manual)
+# Applies supabase/migrations to the hosted project and deploys the Edge Functions. Run it by hand, on purpose.
 on:
   workflow_dispatch:
 
@@ -20,5 +20,9 @@ jobs:
       - run: supabase link --project-ref "$PROJECT_REF" --yes
       - name: Apply migrations
         run: supabase db push --remote --yes
-      - name: Deploy the Edge Function
-        run: supabase functions deploy admin-create-user --project-ref "$PROJECT_REF" --use-api --yes
+      - name: Deploy the Edge Functions
+        run: |
+          supabase functions deploy admin-create-user --project-ref "$PROJECT_REF" --use-api --yes
+          # Agents have no login yet when they call these two: the pairing code / credential is the proof.
+          supabase functions deploy agent-register --project-ref "$PROJECT_REF" --use-api --no-verify-jwt --yes
+          supabase functions deploy agent-auth --project-ref "$PROJECT_REF" --use-api --no-verify-jwt --yes

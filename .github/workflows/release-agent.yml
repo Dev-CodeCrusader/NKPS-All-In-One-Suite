@@ -1,0 +1,84 @@
+name: Release Local Agent (manual or tag)
+# Builds the agent, signs the release manifest, publishes the auto-update files to the release bucket, and attaches the
+# first-install bundle (with Node and the service wrapper) to a GitHub release.
+#
+# One-time setup (see docs/AGENT.md):
+#   1. pnpm --filter @nkps/agent keygen   -> commit the PUBLIC key as agent/release-public-key.txt
+#   2. GitHub secrets: AGENT_SIGNING_KEY (the private key), CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+#   3. GitHub variable: AGENT_RELEASE_BUCKET (an R2 bucket with public read, used only for these signed files)
+#
+# Bump "version" in agent/package.json first: agents only install a version higher than the one they run.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['agent-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      NODE_RUNTIME_MAJOR: '24'
+      WINSW_URL: https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe
+      WINSW_SHA256: 05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+
+      - name: The release key must be in place
+        run: |
+          key="$(tr -d '[:space:]' < agent/release-public-key.txt 2>/dev/null || true)"
+          [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "agent/release-public-key.txt is missing or not a valid key. Run: pnpm --filter @nkps/agent keygen"; exit 1; }
+          [ -n "${{ secrets.AGENT_SIGNING_KEY }}" ] || { echo "Secret AGENT_SIGNING_KEY is not set."; exit 1; }
+
+      - name: Test
+        run: pnpm --filter @nkps/agent typecheck && pnpm --filter @nkps/agent test
+      - name: Build
+        run: pnpm --filter @nkps/agent build
+
+      - name: Fetch Node for Windows (checksum from nodejs.org) and the service wrapper (pinned checksum)
+        run: |
+          mkdir -p /tmp/runtime && cd /tmp/runtime
+          base="https://nodejs.org/dist/latest-v${NODE_RUNTIME_MAJOR}.x"
+          curl -fsSL -o SHASUMS256.txt "$base/SHASUMS256.txt"
+          zip="$(grep -oE "node-v[0-9.]+-win-x64\.zip" SHASUMS256.txt | head -1)"
+          curl -fsSL -o "$zip" "$base/$zip"
+          grep " $zip\$" SHASUMS256.txt | sha256sum -c -
+          unzip -q "$zip" && cp "${zip%.zip}/node.exe" node.exe
+          curl -fsSL -o winsw.exe "$WINSW_URL"
+          echo "$WINSW_SHA256  winsw.exe" | sha256sum -c -
+
+      - name: Sign and pack
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+        run: pnpm --filter @nkps/agent release --out "$PWD/agent/dist/publish" --runtime-dir /tmp/runtime
+
+      - name: Publish the update files (package first, manifest last)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BUCKET: ${{ vars.AGENT_RELEASE_BUCKET }}
+        run: |
+          cd agent/dist/publish
+          # The packages never change once published; the two manifest files must never be served from a stale cache.
+          for f in nkps-agent-app-*.zip; do
+            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --cache-control "public, max-age=31536000, immutable" --remote
+          done
+          for f in latest.json.sig latest.json; do
+            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --cache-control "no-cache" --remote
+          done
+
+      - name: Attach the first-install bundle to a GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./agent/package.json').version")"
+          gh release create "agent-v$version" --title "Local Agent $version" --notes "Signed release. Install with install.ps1 (see README.txt inside)." \
+            "agent/dist/publish/nkps-agent-$version-win-x64.zip" 2>/dev/null \
+            || gh release upload "agent-v$version" "agent/dist/publish/nkps-agent-$version-win-x64.zip" --clobber

@@ -1,7 +1,10 @@
 packages:
   - 'apps/web'
+  - 'agent'
   - 'packages/*'
   - 'workers/*'
   - 'services/*'
   - 'supabase/functions/admin-create-user'
+  - 'supabase/functions/agent-register'
+  - 'supabase/functions/agent-auth'
   - 'scripts'

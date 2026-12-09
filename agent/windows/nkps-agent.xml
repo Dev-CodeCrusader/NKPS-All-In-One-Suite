@@ -1,0 +1,25 @@
+<!--
+  Service definition for WinSW (https://github.com/winsw/winsw). install.ps1 copies winsw.exe next to this file as
+  NKPSAgent.exe (WinSW reads NKPSAgent.xml beside it), fills in {{DATA_DIR}}, then runs: NKPSAgent.exe install
+-->
+<service>
+  <id>NKPSAgent</id>
+  <name>NKPS Local Agent</name>
+  <description>Runs jobs sent from the NKPS portal, such as printing. Connects out to the portal and opens no ports.</description>
+  <executable>%BASE%\runtime\node.exe</executable>
+  <arguments>"%BASE%\launcher.cjs" run</arguments>
+  <env name="NKPS_AGENT_HOME" value="{{DATA_DIR}}"/>
+  <startmode>Automatic</startmode>
+  <stoptimeout>15 sec</stoptimeout>
+  <!-- If the agent stops with an error (including "restart me, an update is ready"), start it again. -->
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <!-- Service-manager logs go beside the agent's own log, so Program Files stays read-only. -->
+  <logpath>{{DATA_DIR}}\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>5120</sizeThreshold>
+    <keepFiles>3</keepFiles>
+  </log>
+</service>

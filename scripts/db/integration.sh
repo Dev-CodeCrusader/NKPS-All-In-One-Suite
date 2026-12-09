@@ -35,3 +35,4 @@ echo "PostgREST is up"
 
 pnpm --filter @nkps/web test:integration
 pnpm --filter @nkps/worker-files test:integration
+pnpm --filter @nkps/agent test:integration

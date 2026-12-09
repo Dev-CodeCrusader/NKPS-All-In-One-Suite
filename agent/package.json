@@ -1,0 +1,26 @@
+{
+  "name": "@nkps/agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NKPS Local Agent: a small Windows service that runs jobs sent from the portal",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "build": "node scripts/build.mjs",
+    "keygen": "tsx scripts/keygen.ts",
+    "release": "tsx scripts/release.ts"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2",
+    "fflate": "^0.8.2"
+  },
+  "devDependencies": {
+    "@nkps/shared": "workspace:*",
+    "esbuild": "^0.25.0"
+  }
+}
