@@ -199,3 +199,96 @@ describe('CORS', () => {
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://suite.nkps.in');
   });
 });
+
+describe('setup mistakes are named, not hidden', () => {
+  const run = (over: Partial<Env>, fetchImpl = vi.fn(async () => reply(ok))) => {
+    const request = new Request('https://files.example/upload-url', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer user-jwt',
+        'Content-Type': 'application/json',
+        Origin: 'https://suite.nkps.in',
+      },
+      body: JSON.stringify({ fileId: FILE }),
+    });
+    return { fetchImpl, promise: handleRequest(request, { ...env, ...over }, fetchImpl as never) };
+  };
+  const detailOf = async (res: Response) => (await res.json()) as { error: string; detail?: string };
+
+  it('says when SUPABASE_URL is still the placeholder, and never calls anyone', async () => {
+    const { fetchImpl, promise } = run({ SUPABASE_URL: 'https://YOUR-PROJECT-REF.supabase.co' });
+    const res = await promise;
+    expect(res.status).toBe(500);
+    expect((await detailOf(res)).detail).toContain('still the placeholder');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+  it('names a missing secret, but never prints any value', async () => {
+    const res = await run({ R2_SECRET_ACCESS_KEY: '', R2_ACCESS_KEY_ID: 'AKIA-DISTINCT-VALUE-12345' })
+      .promise;
+    const body = await detailOf(res);
+    expect(res.status).toBe(500);
+    expect(body.detail).toContain('R2_SECRET_ACCESS_KEY');
+    expect(JSON.stringify(body)).not.toContain('AKIA-DISTINCT-VALUE-12345');
+  });
+  it('explains a wrong anon key (Supabase says "Invalid API key") instead of asking people to sign in again', async () => {
+    const res = await run(
+      {},
+      vi.fn(async () => reply({ message: 'Invalid API key' }, 401)),
+    ).promise;
+    expect(res.status).toBe(500);
+    expect((await detailOf(res)).detail).toContain('SUPABASE_ANON_KEY');
+  });
+  it('still treats an expired user token as "sign in again"', async () => {
+    const res = await run(
+      {},
+      vi.fn(async () => reply({ code: 'PGRST301', message: 'JWT expired' }, 401)),
+    ).promise;
+    expect(res.status).toBe(401);
+  });
+  it('explains a hidden core schema', async () => {
+    const res = await run(
+      {},
+      vi.fn(async () => reply({ code: 'PGRST106', message: 'Invalid schema: core' }, 406)),
+    ).promise;
+    expect(res.status).toBe(502);
+    expect((await detailOf(res)).detail).toContain('Exposed schemas');
+  });
+  it('explains a missing database function', async () => {
+    const res = await run(
+      {},
+      vi.fn(async () =>
+        reply({ code: 'PGRST202', message: 'Could not find the function core.authorize_file' }, 404),
+      ),
+    ).promise;
+    expect((await detailOf(res)).detail).toContain('migrations');
+  });
+  it('explains a Supabase address with no project behind it', async () => {
+    const res = await run(
+      {},
+      vi.fn(async () => reply('not found', 404)),
+    ).promise;
+    const body = await detailOf(res);
+    expect(body.error).toBe('Could not check access. Try again.');
+    expect(body.detail).toContain('No Supabase project answers');
+    expect(body.detail).toContain('proj.supabase.co');
+  });
+  it('explains an address that cannot be reached at all', async () => {
+    const res = await run(
+      {},
+      vi.fn(async () => {
+        throw new TypeError('fetch failed');
+      }),
+    ).promise;
+    expect(res.status).toBe(502);
+    expect((await detailOf(res)).detail).toContain('could not connect to Supabase');
+  });
+  it('never puts the token or keys in any explanation', async () => {
+    for (const status of [404, 406, 500]) {
+      const res = await run(
+        {},
+        vi.fn(async () => reply({ message: 'x' }, status)),
+      ).promise;
+      expect(JSON.stringify(await res.json())).not.toMatch(/user-jwt|anon-key|AKIATEST/);
+    }
+  });
+});

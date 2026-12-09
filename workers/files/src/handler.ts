@@ -105,6 +105,51 @@ async function presign(
   return signed.url;
 }
 
+/** Setup mistakes IT Admin can fix, named by setting (never by value). Null when everything needed is present. */
+export function configProblem(env: Env): string | null {
+  const required = [
+    'SUPABASE_URL',
+    'SUPABASE_ANON_KEY',
+    'R2_ACCOUNT_ID',
+    'R2_ACCESS_KEY_ID',
+    'R2_SECRET_ACCESS_KEY',
+  ] as const;
+  const missing = required.filter((k) => !env[k]);
+  if (missing.length) {
+    return `These Worker settings are missing: ${missing.join(', ')}. Add each secret with: wrangler secret put NAME`;
+  }
+  if (/YOUR-PROJECT-REF/i.test(env.SUPABASE_URL)) {
+    return 'SUPABASE_URL in workers/files/wrangler.toml is still the placeholder. Put your real Supabase Project URL there, then run: wrangler deploy';
+  }
+  return null;
+}
+
+/** Turn a Supabase error answer into one short technical line with the likely fix. Contains no keys or tokens. */
+export async function describeUpstream(res: Response, host: string): Promise<string> {
+  let code: string | undefined;
+  let message: string | undefined;
+  try {
+    const body = (await res.json()) as { code?: string; message?: string };
+    code = typeof body.code === 'string' ? body.code : undefined;
+    message = typeof body.message === 'string' ? body.message.slice(0, 160) : undefined;
+  } catch {
+    /* not JSON */
+  }
+  const said = `Supabase (${host}) answered ${res.status}${code ? ` ${code}` : ''}${message ? `: ${message}` : ''}.`;
+  if (code === 'PGRST106' || res.status === 406) {
+    return `${said} The core schema is not exposed. In Supabase: Project Settings, API, Exposed schemas, add core.`;
+  }
+  if (code === 'PGRST202') {
+    return `${said} The database function is missing. Apply the database migrations (0005_file_service.sql).`;
+  }
+  if (res.status === 404 && !code) {
+    return `${said} No Supabase project answers at that address. Check SUPABASE_URL in wrangler.toml, then run: wrangler deploy`;
+  }
+  return said;
+}
+
+const SET_UP_WRONG = 'The file service is not set up correctly. IT Admin: see the technical detail.';
+
 export async function handleRequest(
   request: Request,
   env: Env,
@@ -132,6 +177,10 @@ export async function handleRequest(
   const token = bearer.startsWith('Bearer ') ? bearer.slice(7).trim() : '';
   if (!token) return json({ error: 'Please sign in.' }, 401, cors);
 
+  const problem = configProblem(env);
+  if (problem) return json({ error: SET_UP_WRONG, detail: problem }, 500, cors);
+  const supabaseHost = new URL(env.SUPABASE_URL).host;
+
   let fileId = '';
   if (route === 'download') {
     fileId = decodeURIComponent(url.pathname.slice('/download-url/'.length));
@@ -147,9 +196,41 @@ export async function handleRequest(
 
   // Ask the database. Same answer whether the file is missing or merely forbidden.
   const action = route === 'download' ? 'download' : 'upload';
-  const authRes = await rpc(env, fetchImpl, token, 'authorize_file', { p_file_id: fileId, p_action: action });
-  if (authRes.status === 401) return json({ error: 'Please sign in again.' }, 401, cors);
-  if (!authRes.ok) return json({ error: 'Could not check access. Try again.' }, 502, cors);
+  let authRes: Response;
+  try {
+    authRes = await rpc(env, fetchImpl, token, 'authorize_file', { p_file_id: fileId, p_action: action });
+  } catch {
+    return json(
+      {
+        error: 'Could not check access. Try again.',
+        detail: `The Worker could not connect to Supabase at ${supabaseHost}. Check SUPABASE_URL in wrangler.toml.`,
+      },
+      502,
+      cors,
+    );
+  }
+  if (authRes.status === 401) {
+    const text = await authRes.clone().text();
+    if (/api key/i.test(text)) {
+      return json(
+        {
+          error: SET_UP_WRONG,
+          detail:
+            'Supabase rejected the Worker’s API key. Re-save SUPABASE_ANON_KEY (the anon public key) with: wrangler secret put SUPABASE_ANON_KEY',
+        },
+        500,
+        cors,
+      );
+    }
+    return json({ error: 'Please sign in again.' }, 401, cors);
+  }
+  if (!authRes.ok) {
+    return json(
+      { error: 'Could not check access. Try again.', detail: await describeUpstream(authRes, supabaseHost) },
+      502,
+      cors,
+    );
+  }
   const auth = (await authRes.json()) as Authorization;
   if (!auth.allowed || !auth.bucket || !auth.r2_key) {
     return json({ error: 'You are not allowed to open this file.' }, 403, cors);

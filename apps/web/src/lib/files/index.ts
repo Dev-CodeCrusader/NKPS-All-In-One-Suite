@@ -1,7 +1,7 @@
 import { DEFAULT_UPLOAD_LIMITS, type UploadLimits } from '@nkps/shared';
 import { env } from '../env';
 import { UserFacingError } from '../errors';
-import { explainNetworkFailure, explainPutFailure, type StorageStep } from './diagnose';
+import { explainNetworkFailure, explainPutFailure, StorageStepError, type StorageStep } from './diagnose';
 import { core, supabase } from '../supabase';
 import { compressImage } from './compress';
 import { sha256Hex } from './hash';
@@ -40,8 +40,11 @@ async function worker<T>(path: string, init: RequestInit = {}, step: StorageStep
       e instanceof Error ? e.message : String(e),
     );
   }
-  const body = (await res.json().catch(() => ({}))) as { error?: string } & T;
-  if (!res.ok) throw new UserFacingError(body.error ?? 'The file service is not available. Try again.');
+  const body = (await res.json().catch(() => ({}))) as { error?: string; detail?: string } & T;
+  if (!res.ok) {
+    const message = body.error ?? 'The file service is not available. Try again.';
+    throw body.detail ? new StorageStepError(message, step, body.detail) : new UserFacingError(message);
+  }
   return body;
 }
 
