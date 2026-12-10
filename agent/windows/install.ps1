@@ -22,9 +22,16 @@ param(
   [string]$ReleaseBaseUrl = '',
   [ValidateSet('LocalService', 'LocalSystem')][string]$RunAs = 'LocalService',
   [string]$InstallDir = (Join-Path $env:ProgramFiles 'NKPS-Agent'),
-  [string]$DataDir = (Join-Path $env:ProgramData 'NKPS-Agent')
+  [string]$DataDir = (Join-Path $env:ProgramData 'NKPS-Agent'),
+  # Used by the setup program: never stop to ask a question, and keep a log of what happened.
+  [switch]$NoPrompt,
+  [string]$LogFile = ''
 )
 $ErrorActionPreference = 'Stop'
+if ($LogFile) {
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LogFile) | Out-Null
+  Start-Transcript -Path $LogFile -Force | Out-Null
+}
 $ServiceName = 'NKPSAgent'
 # SHA-256 of winsw.exe v2.12.0 (WinSW-x64.exe from github.com/winsw/winsw). The installer refuses any other file.
 $WinSwSha256 = '05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da'
@@ -49,7 +56,14 @@ if (-not $release) { Fail 'The bundle has no release folder.' }
 $hash = (Get-FileHash (Join-Path $here 'runtime\winsw.exe') -Algorithm SHA256).Hash.ToLower()
 if ($hash -ne $WinSwSha256) { Fail 'winsw.exe is not the expected file (checksum differs). Download the bundle again.' }
 
-if (-not $PairingCode) { $PairingCode = Read-Host 'Pairing code from the portal (Administration, Local agents, Add agent)' }
+# An upgrade of an agent that is already paired keeps its pairing and needs no new code.
+$alreadyPaired = Test-Path (Join-Path $DataDir 'credential.json')
+$skipPairing = $false
+if (-not $PairingCode) {
+  if ($alreadyPaired) { $skipPairing = $true }
+  elseif ($NoPrompt) { Fail 'A pairing code is needed. Add the agent in the portal and use the code it shows.' }
+  else { $PairingCode = Read-Host 'Pairing code from the portal (Administration, Local agents, Add agent)' }
+}
 
 Write-Host "`nInstalling NKPS Local Agent $($release.Name)" -ForegroundColor Cyan
 
@@ -88,11 +102,15 @@ $accountSid = if ($RunAs -eq 'LocalSystem') { '*S-1-5-18' } else { '*S-1-5-19' }
 if ($LASTEXITCODE -ne 0) { Fail 'Could not set permissions on the data folder.' }
 
 # ---- 4. pair --------------------------------------------------------------------------------------------------------
-Say 'Pairing with the portal'
 $env:NKPS_AGENT_HOME = $DataDir
 $node = Join-Path $InstallDir 'runtime\node.exe'
-& $node (Join-Path $InstallDir 'launcher.cjs') register --code $PairingCode
-if ($LASTEXITCODE -ne 0) { Fail 'Pairing did not work. Check the code (it works once, for about 15 minutes) and the portal address, then run this again.' }
+if ($skipPairing) {
+  Say 'This computer is already paired; keeping its pairing'
+} else {
+  Say 'Pairing with the portal'
+  & $node (Join-Path $InstallDir 'launcher.cjs') register --code $PairingCode
+  if ($LASTEXITCODE -ne 0) { Fail 'Pairing did not work. Check the code (it works once, for about 15 minutes) and the portal address, then run this again.' }
+}
 
 # ---- 5. service ----------------------------------------------------------------------------------------------------
 Say 'Installing the service'
@@ -112,7 +130,10 @@ for ($i = 0; $i -lt 45; $i++) {
   if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'connected to the portal' -Quiet)) { $ok = $true; break }
 }
 if ($ok) {
+  $start = (Get-CimInstance Win32_Service -Filter "Name='$ServiceName'").StartMode
   Write-Host "`nDone. The agent is running and connected. It should show as Online in the portal." -ForegroundColor Green
+  Write-Host "It is a Windows service (start type: $start). It starts when Windows starts and keeps running with nobody signed in." -ForegroundColor Green
+  Write-Host 'If this computer goes to sleep the agent cannot work. To stop it sleeping while plugged in, run: powercfg /change standby-timeout-ac 0' -ForegroundColor Yellow
 } else {
   Write-Host "`nThe service is installed but has not reported to the portal yet." -ForegroundColor Yellow
   Write-Host "Look at: $log" -ForegroundColor Yellow

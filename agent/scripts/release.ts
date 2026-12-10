@@ -49,6 +49,7 @@ if (runtimeDir) {
     'NKPS-Agent/install.ps1': readFileSync(join(win, 'install.ps1')),
     'NKPS-Agent/uninstall.ps1': readFileSync(join(win, 'uninstall.ps1')),
     'NKPS-Agent/check-ports.ps1': readFileSync(join(win, 'check-ports.ps1')),
+    'NKPS-Agent/check-service.ps1': readFileSync(join(win, 'check-service.ps1')),
     'NKPS-Agent/nkps-agent.xml': readFileSync(join(win, 'nkps-agent.xml')),
     'NKPS-Agent/README.txt': readFileSync(join(win, 'README.txt')),
   };
