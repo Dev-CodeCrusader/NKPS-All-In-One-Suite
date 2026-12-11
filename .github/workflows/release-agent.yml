@@ -6,6 +6,8 @@ name: Release Local Agent (manual or tag)
 #   1. pnpm --filter @nkps/agent keygen   -> commit the PUBLIC key as agent/release-public-key.txt
 #   2. GitHub secrets: AGENT_SIGNING_KEY (the private key), CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 #   3. GitHub variable: AGENT_RELEASE_BUCKET (an R2 bucket with public read, used only for these signed files)
+#   4. GitHub variables for the one-file Windows installer (they are public values, built into it):
+#        NKPS_SUPABASE_URL, NKPS_SUPABASE_ANON_KEY, AGENT_RELEASE_BASE_URL (public address of the bucket plus /agent)
 #
 # Bump "version" in agent/package.json first: agents only install a version higher than the one they run.
 on:
@@ -59,6 +61,13 @@ jobs:
           AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
         run: pnpm --filter @nkps/agent release --out "$PWD/agent/dist/publish" --runtime-dir /tmp/runtime
 
+      - name: Keep the install bundle for the Windows installer job
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-bundle
+          path: agent/dist/publish/nkps-agent-*-win-x64.zip
+          if-no-files-found: error
+
       - name: Publish the update files (package first, manifest last)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -82,3 +91,59 @@ jobs:
           gh release create "agent-v$version" --title "Local Agent $version" --notes "Signed release. Install with install.ps1 (see README.txt inside)." \
             "agent/dist/publish/nkps-agent-$version-win-x64.zip" 2>/dev/null \
             || gh release upload "agent-v$version" "agent/dist/publish/nkps-agent-$version-win-x64.zip" --clobber
+
+  # The one-file setup program (NKPS-Agent-Setup-<version>.exe). Built on Windows because Inno Setup is a Windows tool.
+  installer:
+    needs: release
+    runs-on: windows-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: install-bundle
+          path: bundle
+
+      - name: The values built into the installer must be set
+        shell: pwsh
+        env:
+          NKPS_SUPABASE_URL: ${{ vars.NKPS_SUPABASE_URL }}
+          NKPS_SUPABASE_ANON_KEY: ${{ vars.NKPS_SUPABASE_ANON_KEY }}
+        run: |
+          foreach ($n in 'NKPS_SUPABASE_URL', 'NKPS_SUPABASE_ANON_KEY') {
+            if (-not (Get-Item "env:$n" -ErrorAction SilentlyContinue).Value) { throw "Set the repository variable $n (Settings, Secrets and variables, Actions, Variables)." }
+          }
+
+      - name: Unpack the bundle
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem bundle -Filter 'nkps-agent-*-win-x64.zip' | Select-Object -First 1
+          Expand-Archive -Path $zip.FullName -DestinationPath unpacked
+          if (-not (Test-Path unpacked\NKPS-Agent\install.ps1)) { throw 'The bundle does not look right.' }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the installer
+        shell: pwsh
+        env:
+          NKPS_SUPABASE_URL: ${{ vars.NKPS_SUPABASE_URL }}
+          NKPS_SUPABASE_ANON_KEY: ${{ vars.NKPS_SUPABASE_ANON_KEY }}
+          AGENT_RELEASE_BASE_URL: ${{ vars.AGENT_RELEASE_BASE_URL }}
+        run: |
+          $version = (Get-Content agent/package.json -Raw | ConvertFrom-Json).version
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          & $iscc "/DAppVersion=$version" "/DSupabaseUrl=$env:NKPS_SUPABASE_URL" "/DAnonKey=$env:NKPS_SUPABASE_ANON_KEY" `
+            "/DReleaseBaseUrl=$env:AGENT_RELEASE_BASE_URL" "/DPayloadDir=$PWD\unpacked\NKPS-Agent" "/O$PWD\out" agent\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
+          Get-ChildItem out
+
+      - name: Attach the installer to the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content agent/package.json -Raw | ConvertFrom-Json).version
+          gh release upload "agent-v$version" "out\NKPS-Agent-Setup-$version.exe" --clobber
