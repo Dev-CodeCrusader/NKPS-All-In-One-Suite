@@ -1,0 +1,2323 @@
+From 80b6e910c888dd25a6bec2f8e24af8c30199a728 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 01:31:23 +0000
+Subject: [PATCH 05/13] test(M1): agent unit tests incl. signed-update security
+ checks
+
+---
+ agent/package.json              |   4 +-
+ agent/scripts/build.mjs         |  20 +-
+ agent/scripts/keygen.ts         |   9 +
+ agent/scripts/release-lib.ts    |  46 +++++
+ agent/scripts/release.ts        |  56 +++++
+ agent/src/agent.ts              |  44 +++-
+ agent/src/cli.ts                |  45 +++-
+ agent/src/cloud.ts              |  49 ++++-
+ agent/src/config.ts             |   8 +-
+ agent/src/errors.ts             |   5 +-
+ agent/src/handlers/ping.ts      |   3 +-
+ agent/src/heartbeat.ts          |   6 +-
+ agent/src/launcher.ts           |  10 +-
+ agent/src/log.ts                |  25 ++-
+ agent/src/runner.ts             |  54 ++++-
+ agent/src/secrets.ts            |  51 +++--
+ agent/src/update/key.ts         |   4 +-
+ agent/src/update/manifest.ts    |  18 +-
+ agent/src/update/state.ts       |  12 +-
+ agent/src/update/updater.ts     |  28 ++-
+ agent/src/update/zip.ts         |  18 +-
+ agent/test/agent.test.ts        | 201 ++++++++++++++++++
+ agent/test/basics.test.ts       | 176 ++++++++++++++++
+ agent/test/cli.test.ts          | 162 +++++++++++++++
+ agent/test/helpers.ts           |  96 +++++++++
+ agent/test/no-listeners.test.ts |  31 +++
+ agent/test/runner.test.ts       | 156 ++++++++++++++
+ agent/test/update.test.ts       | 350 ++++++++++++++++++++++++++++++++
+ 28 files changed, 1607 insertions(+), 80 deletions(-)
+ create mode 100644 agent/scripts/keygen.ts
+ create mode 100644 agent/scripts/release-lib.ts
+ create mode 100644 agent/scripts/release.ts
+ create mode 100644 agent/test/agent.test.ts
+ create mode 100644 agent/test/basics.test.ts
+ create mode 100644 agent/test/cli.test.ts
+ create mode 100644 agent/test/helpers.ts
+ create mode 100644 agent/test/no-listeners.test.ts
+ create mode 100644 agent/test/runner.test.ts
+ create mode 100644 agent/test/update.test.ts
+
+diff --git a/agent/package.json b/agent/package.json
+index aa6c3a0..bc6ae4d 100644
+--- a/agent/package.json
++++ b/agent/package.json
+@@ -4,7 +4,9 @@
+   "private": true,
+   "description": "NKPS Local Agent: a small Windows service that runs jobs sent from the portal",
+   "type": "module",
+-  "engines": { "node": ">=22" },
++  "engines": {
++    "node": ">=22"
++  },
+   "scripts": {
+     "typecheck": "tsc -p tsconfig.json",
+     "test": "vitest run",
+diff --git a/agent/scripts/build.mjs b/agent/scripts/build.mjs
+index da2bd9b..175e18e 100644
+--- a/agent/scripts/build.mjs
++++ b/agent/scripts/build.mjs
+@@ -10,7 +10,8 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+ const keyFile = join(root, 'release-public-key.txt');
+ const key = existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
+ const validKey = /^[A-Za-z0-9+/]{43}=$/.test(key); // 32 raw bytes as base64
+-if (!validKey) console.warn('No release public key in agent/release-public-key.txt: this build will not install updates.');
++if (!validKey)
++  console.warn('No release public key in agent/release-public-key.txt: this build will not install updates.');
+ 
+ const common = {
+   bundle: true,
+@@ -26,8 +27,19 @@ const common = {
+   },
+ };
+ mkdirSync(join(root, 'dist/release'), { recursive: true });
+-await build({ ...common, entryPoints: [join(root, 'src/cli.ts')], outfile: join(root, 'dist/release/agent.js') });
+-await build({ ...common, entryPoints: [join(root, 'src/launcher.ts')], outfile: join(root, 'dist/launcher.cjs') });
++await build({
++  ...common,
++  entryPoints: [join(root, 'src/cli.ts')],
++  outfile: join(root, 'dist/release/agent.js'),
++});
++await build({
++  ...common,
++  entryPoints: [join(root, 'src/launcher.ts')],
++  outfile: join(root, 'dist/launcher.cjs'),
++});
+ // Release folders sit outside any package.json, but say so explicitly so .js is always read as CommonJS.
+-writeFileSync(join(root, 'dist/release/package.json'), JSON.stringify({ name: 'nkps-agent-release', version: pkg.version, type: 'commonjs' }));
++writeFileSync(
++  join(root, 'dist/release/package.json'),
++  JSON.stringify({ name: 'nkps-agent-release', version: pkg.version, type: 'commonjs' }),
++);
+ console.log(`built agent ${pkg.version}`);
+diff --git a/agent/scripts/keygen.ts b/agent/scripts/keygen.ts
+new file mode 100644
+index 0000000..15bd228
+--- /dev/null
++++ b/agent/scripts/keygen.ts
+@@ -0,0 +1,9 @@
++// One-time setup: make the key pair that signs agent releases.
++//   pnpm --filter @nkps/agent keygen
++// 1. Put the PUBLIC key in agent/release-public-key.txt and commit it (it is built into every agent).
++// 2. Put the PRIVATE key in the GitHub secret AGENT_SIGNING_KEY. Keep a copy somewhere safe: without it no update can be signed.
++import { generateSigningKeys } from './release-lib';
++
++const { publicKey, privateKeyPem } = generateSigningKeys();
++console.log('PUBLIC KEY (commit this in agent/release-public-key.txt):\n' + publicKey + '\n');
++console.log('PRIVATE KEY (store as the GitHub secret AGENT_SIGNING_KEY; never commit it):\n' + privateKeyPem);
+diff --git a/agent/scripts/release-lib.ts b/agent/scripts/release-lib.ts
+new file mode 100644
+index 0000000..2b153ca
+--- /dev/null
++++ b/agent/scripts/release-lib.ts
+@@ -0,0 +1,46 @@
++// Building and signing a release. Used by scripts/release.ts (the real thing) and by the tests.
++import { createPrivateKey, sign, generateKeyPairSync } from 'node:crypto';
++import { zipSync } from 'fflate';
++import { sha256Hex, type Manifest } from '../src/update/manifest';
++
++export type ReleaseFiles = Record<string, Uint8Array | string>;
++
++const bytes = (v: Uint8Array | string) => (typeof v === 'string' ? new TextEncoder().encode(v) : v);
++
++/** The small auto-update package: the agent bundle and nothing else. */
++export function makeAppZip(files: ReleaseFiles): Uint8Array {
++  return zipSync(Object.fromEntries(Object.entries(files).map(([name, data]) => [name, bytes(data)])), {
++    level: 9,
++    mtime: new Date('2026-01-01'),
++  });
++}
++
++export function makeManifest(
++  version: string,
++  zip: Uint8Array,
++  releasedAt = new Date(),
++): { name: string; manifest: Manifest; json: string } {
++  const name = `nkps-agent-app-${version}.zip`;
++  const manifest: Manifest = {
++    format: 1,
++    version,
++    released_at: releasedAt.toISOString(),
++    package: { name, sha256: sha256Hex(zip), size: zip.length },
++  };
++  return { name, manifest, json: JSON.stringify(manifest, null, 2) + '\n' };
++}
++
++/** Ed25519 signature over the exact bytes of latest.json, base64. The private key is a PKCS#8 PEM. */
++export function signBytes(privateKeyPem: string, data: Uint8Array): string {
++  return sign(null, data, createPrivateKey(privateKeyPem)).toString('base64');
++}
++
++/** A fresh key pair: `publicKey` is base64 of the raw 32 bytes (what the agent embeds), `privateKeyPem` goes in a secret. */
++export function generateSigningKeys(): { publicKey: string; privateKeyPem: string } {
++  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
++  const spki = publicKey.export({ type: 'spki', format: 'der' });
++  return {
++    publicKey: Buffer.from(spki.subarray(spki.length - 32)).toString('base64'),
++    privateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
++  };
++}
+diff --git a/agent/scripts/release.ts b/agent/scripts/release.ts
+new file mode 100644
+index 0000000..b9dbb0b
+--- /dev/null
++++ b/agent/scripts/release.ts
+@@ -0,0 +1,56 @@
++// Packs the built agent for publishing. Run after `pnpm --filter @nkps/agent build`.
++//   AGENT_SIGNING_KEY="$(cat private.pem)" tsx scripts/release.ts --out dist/publish [--runtime-dir DIR]
++// Output in --out:
++//   nkps-agent-app-<version>.zip   the auto-update package (agent.js)
++//   latest.json + latest.json.sig  the signed manifest the agents look for
++//   nkps-agent-<version>-win-x64.zip   (only with --runtime-dir) the first-install bundle: node.exe, winsw.exe, launcher, scripts
++import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { zipSync } from 'fflate';
++import { makeAppZip, makeManifest, signBytes } from './release-lib';
++
++const root = join(dirname(fileURLToPath(import.meta.url)), '..');
++const arg = (n: string) => {
++  const i = process.argv.indexOf(n);
++  return i >= 0 ? process.argv[i + 1] : undefined;
++};
++const out = arg('--out') ?? join(root, 'dist/publish');
++const runtimeDir = arg('--runtime-dir');
++const version = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }).version;
++const key = process.env.AGENT_SIGNING_KEY;
++if (!key)
++  throw new Error(
++    'Set AGENT_SIGNING_KEY to the private signing key (see: pnpm --filter @nkps/agent keygen).',
++  );
++
++const agentJs = readFileSync(join(root, 'dist/release/agent.js'));
++const pkgJson = readFileSync(join(root, 'dist/release/package.json'));
++mkdirSync(out, { recursive: true });
++
++const zip = makeAppZip({ 'agent.js': agentJs, 'package.json': pkgJson });
++const { name, json } = makeManifest(version, zip);
++writeFileSync(join(out, name), zip);
++const manifestBytes = Buffer.from(json, 'utf8');
++writeFileSync(join(out, 'latest.json'), manifestBytes);
++writeFileSync(join(out, 'latest.json.sig'), signBytes(key, manifestBytes));
++console.log(`signed release ${version}: ${name} (${zip.length} bytes)`);
++
++if (runtimeDir) {
++  const need = ['node.exe', 'winsw.exe'].map((f) => join(runtimeDir, f));
++  for (const f of need) if (!existsSync(f)) throw new Error(`Missing ${f}`);
++  const win = join(root, 'windows');
++  const files: Record<string, Uint8Array> = {
++    'NKPS-Agent/runtime/node.exe': readFileSync(need[0] as string),
++    'NKPS-Agent/runtime/winsw.exe': readFileSync(need[1] as string),
++    'NKPS-Agent/launcher.cjs': readFileSync(join(root, 'dist/launcher.cjs')),
++    [`NKPS-Agent/releases/${version}/agent.js`]: agentJs,
++    [`NKPS-Agent/releases/${version}/package.json`]: pkgJson,
++    'NKPS-Agent/install.ps1': readFileSync(join(win, 'install.ps1')),
++    'NKPS-Agent/uninstall.ps1': readFileSync(join(win, 'uninstall.ps1')),
++    'NKPS-Agent/nkps-agent.xml': readFileSync(join(win, 'nkps-agent.xml')),
++    'NKPS-Agent/README.txt': readFileSync(join(win, 'README.txt')),
++  };
++  writeFileSync(join(out, `nkps-agent-${version}-win-x64.zip`), zipSync(files, { level: 6 }));
++  console.log('install bundle written');
++}
+diff --git a/agent/src/agent.ts b/agent/src/agent.ts
+index 9c7a4f8..ed1782c 100644
+--- a/agent/src/agent.ts
++++ b/agent/src/agent.ts
+@@ -6,7 +6,11 @@ import type { Logger } from './log';
+ import type { HandlerRegistry } from './registry';
+ import { JobRunner, type RunnerOptions } from './runner';
+ 
+-export type UpdateOutcome = { status: 'up-to-date' | 'staged' | 'skipped' | 'rejected'; version?: string; reason?: string };
++export type UpdateOutcome = {
++  status: 'up-to-date' | 'staged' | 'skipped' | 'rejected';
++  version?: string;
++  reason?: string;
++};
+ 
+ export type AgentOptions = {
+   cloud: Cloud;
+@@ -44,7 +48,13 @@ export class Agent {
+ 
+   constructor(private readonly o: AgentOptions) {
+     this.ms = o.msPerSecond ?? 1000;
+-    this.runner = new JobRunner({ cloud: o.cloud, registry: o.registry, log: o.log, version: o.version, ...o.runner });
++    this.runner = new JobRunner({
++      cloud: o.cloud,
++      registry: o.registry,
++      log: o.log,
++      version: o.version,
++      ...o.runner,
++    });
+   }
+ 
+   getState(): State {
+@@ -93,7 +103,10 @@ export class Agent {
+   /** Common handling for a failed round trip. Returns how long to wait before the next try. */
+   private onFailure(what: string, e: unknown, failures: number): number {
+     if (e instanceof AgentRejectedError) {
+-      if (this.state !== 'blocked') this.o.log.error(`${e.message} The agent will not run jobs until it is paired again.`, { reason: e.reason });
++      if (this.state !== 'blocked')
++        this.o.log.error(`${e.message} The agent will not run jobs until it is paired again.`, {
++          reason: e.reason,
++        });
+       this.state = 'blocked';
+       this.cfg = null;
+       return this.o.blockedRetryMs ?? 600_000;
+@@ -109,9 +122,14 @@ export class Agent {
+       let wait: number;
+       try {
+         await this.config();
+-        await this.o.cloud.heartbeat(await collectStatus(this.o.version, this.o.registry.types(), this.o.dataDir));
+-        if (this.state !== 'running') this.o.log.info('connected to the portal');
+-        this.state = 'running';
++        await this.o.cloud.heartbeat(
++          await collectStatus(this.o.version, this.o.registry.types(), this.o.dataDir),
++        );
++        if (this.state !== 'running') {
++          this.o.log.info('connected to the portal');
++          this.state = 'running';
++          this.wake(); // start looking for jobs now, not at the next poll
++        }
+         failures = 0;
+         if (!this.healthyReported) {
+           this.healthyReported = true;
+@@ -134,9 +152,14 @@ export class Agent {
+         if (this.state === 'blocked' || !this.cfg) throw new Error('not connected yet');
+         if (!unsubscribe) {
+           unsubscribe = await this.o.cloud
+-            .subscribe(() => this.wake(), (s) => this.o.log.debug('live updates', { status: s }))
++            .subscribe(
++              () => this.wake(),
++              (s) => this.o.log.debug('live updates', { status: s }),
++            )
+             .catch((e) => {
+-              this.o.log.warn('live updates are not available; checking for jobs by polling', { error: messageOf(e) });
++              this.o.log.warn('live updates are not available; checking for jobs by polling', {
++                error: messageOf(e),
++              });
+               return () => undefined;
+             });
+         }
+@@ -148,7 +171,7 @@ export class Agent {
+         wait = this.seconds('poll_seconds');
+       } catch (e) {
+         if (e instanceof Error && e.message === 'not connected yet') {
+-          wait = Math.min(this.seconds('heartbeat_seconds'), 2000 * Math.max(1, this.ms / 1000));
++          wait = this.ms; // about one second until the heartbeat loop has connected
+         } else {
+           wait = this.onFailure('checking for jobs', e, ++failures);
+         }
+@@ -171,7 +194,8 @@ export class Agent {
+           if (r.status === 'staged') {
+             this.o.log.info('update ready; restarting', { version: r.version });
+             // Never cut a running job short for an update.
+-            while (this.runner.busy && !this.stopping) await sleep(1000, this.stopper.signal);
++            while (this.runner.busy && !this.stopping)
++              await sleep(Math.max(10, this.ms / 10), this.stopper.signal);
+             this.stopReason = 'update';
+             this.stopper.abort();
+             this.waker.current.abort();
+diff --git a/agent/src/cli.ts b/agent/src/cli.ts
+index c2090e6..a16675a 100644
+--- a/agent/src/cli.ts
++++ b/agent/src/cli.ts
+@@ -25,6 +25,9 @@ export type CliContext = {
+   /** Install handlers for stop signals. Off in tests. */
+   handleSignals?: boolean;
+   console?: boolean;
++  /** Test speed-ups. */
++  updateFirstDelayMs?: number;
++  msPerSecond?: number;
+ };
+ 
+ const flag = (args: string[], name: string) => {
+@@ -87,7 +90,12 @@ async function register(args: string[], ctx: CliContext, out: (l: string) => voi
+   const res = await fetchFn(`${cfg.supabaseUrl}/functions/v1/agent-register`, {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/json', apikey: cfg.supabaseAnonKey },
+-    body: JSON.stringify({ pairing_code: code, hostname: hostname(), version: ctx.version, capabilities: registerBuiltInHandlers(new HandlerRegistry()).types() }),
++    body: JSON.stringify({
++      pairing_code: code,
++      hostname: hostname(),
++      version: ctx.version,
++      capabilities: registerBuiltInHandlers(new HandlerRegistry()).types(),
++    }),
+     signal: AbortSignal.timeout(30_000),
+   }).catch((e) => {
+     throw new ConfigError(`Cannot reach the portal: ${messageOf(e)}`);
+@@ -104,17 +112,24 @@ async function register(args: string[], ctx: CliContext, out: (l: string) => voi
+     credential: body.credential,
+     registeredAt: new Date().toISOString(),
+   });
+-  out(`Paired as “${String(body.name)}”. The agent will show as Online in the portal within a minute or two once the service is running.`);
++  out(
++    `Paired as “${String(body.name)}”. The agent will show as Online in the portal within a minute or two once the service is running.`,
++  );
+   return 0;
+ }
+ 
+ async function status(ctx: CliContext, out: (l: string) => void): Promise<number> {
+   const paths = agentPaths(ctx.home);
+-  const creds = await secretStore(ctx).load().catch(() => null);
++  const creds = await secretStore(ctx)
++    .load()
++    .catch(() => null);
+   const state = readState(paths.state);
+   out(`Version:  ${ctx.version}`);
+   out(`Paired:   ${creds ? `yes, as “${creds.name}”` : 'no'}`);
+-  if (state) out(`Release:  ${state.current}${state.state === 'trial' ? ' (new, not yet confirmed)' : ''}${state.previous ? `, previous ${state.previous}` : ''}`);
++  if (state)
++    out(
++      `Release:  ${state.current}${state.state === 'trial' ? ' (new, not yet confirmed)' : ''}${state.previous ? `, previous ${state.previous}` : ''}`,
++    );
+   return creds ? 0 : 1;
+ }
+ 
+@@ -122,7 +137,15 @@ function updater(ctx: CliContext, cfg: AgentConfig, log: Logger) {
+   const keyText = ctx.updateKey === undefined ? UPDATE_PUBLIC_KEY : ctx.updateKey;
+   if (!cfg.releaseBaseUrl || !keyText) return undefined;
+   const publicKey = publicKeyFromBase64(keyText);
+-  return () => checkForUpdate({ baseUrl: cfg.releaseBaseUrl as string, publicKey, currentVersion: ctx.version, paths: agentPaths(ctx.home), log, fetchFn: ctx.fetchFn });
++  return () =>
++    checkForUpdate({
++      baseUrl: cfg.releaseBaseUrl as string,
++      publicKey,
++      currentVersion: ctx.version,
++      paths: agentPaths(ctx.home),
++      log,
++      fetchFn: ctx.fetchFn,
++    });
+ }
+ 
+ async function updateNow(ctx: CliContext, out: (l: string) => void): Promise<number> {
+@@ -133,7 +156,11 @@ async function updateNow(ctx: CliContext, out: (l: string) => void): Promise<num
+     return 1;
+   }
+   const r = await check();
+-  out(r.status === 'staged' ? `Version ${r.version} is ready. Restart the service to use it.` : `${r.status}${r.reason ? `: ${r.reason}` : ''}`);
++  out(
++    r.status === 'staged'
++      ? `Version ${r.version} is ready. Restart the service to use it.`
++      : `${r.status}${r.reason ? `: ${r.reason}` : ''}`,
++  );
+   return r.status === 'rejected' ? 1 : 0;
+ }
+ 
+@@ -149,7 +176,9 @@ async function runAgent(ctx: CliContext): Promise<number> {
+   log.addSecret(creds.credential);
+ 
+   const registry = registerBuiltInHandlers(new HandlerRegistry());
+-  const cloud = ctx.makeCloud ? ctx.makeCloud(cfg, log, creds) : new SupabaseCloud(cfg, httpAuthenticator(cfg, creds, ctx.fetchFn), log);
++  const cloud = ctx.makeCloud
++    ? ctx.makeCloud(cfg, log, creds)
++    : new SupabaseCloud(cfg, httpAuthenticator(cfg, creds, ctx.fetchFn), log);
+   const agent = new Agent({
+     cloud,
+     registry,
+@@ -157,6 +186,8 @@ async function runAgent(ctx: CliContext): Promise<number> {
+     version: ctx.version,
+     dataDir: paths.home,
+     checkForUpdate: updater(ctx, cfg, log),
++    updateFirstDelayMs: ctx.updateFirstDelayMs,
++    msPerSecond: ctx.msPerSecond,
+     onHealthy: () => {
+       const s = readState(paths.state);
+       if (s) writeState(paths.state, markHealthy(s));
+diff --git a/agent/src/cloud.ts b/agent/src/cloud.ts
+index 3574de0..6ab9640 100644
+--- a/agent/src/cloud.ts
++++ b/agent/src/cloud.ts
+@@ -6,11 +6,23 @@ import type { Logger } from './log';
+ import type { Job } from './registry';
+ import type { StoredCredential } from './secrets';
+ 
+-export type Session = { accessToken: string; /** epoch seconds */ expiresAt: number; agentId: string; branchId: string };
++export type Session = {
++  accessToken: string;
++  /** epoch seconds */ expiresAt: number;
++  agentId: string;
++  branchId: string;
++};
+ export type Authenticator = () => Promise<Session>;
+ 
+ /** Values the portal's settings give the agent (core.agent_config). */
+-export type RuntimeConfig = { agent_id: string; branch_id: string; name: string; heartbeat_seconds: number; poll_seconds: number; update_check_hours: number };
++export type RuntimeConfig = {
++  agent_id: string;
++  branch_id: string;
++  name: string;
++  heartbeat_seconds: number;
++  poll_seconds: number;
++  update_check_hours: number;
++};
+ 
+ export type Outcome = 'running' | 'done' | 'failed' | 'cancelled';
+ export type ReportExtra = { result?: unknown; error?: string; retry?: boolean };
+@@ -20,7 +32,11 @@ export interface Cloud {
+   heartbeat(status: HeartbeatStatus): Promise<void>;
+   getConfig(): Promise<RuntimeConfig>;
+   claim(types: string[]): Promise<Job | null>;
+-  report(jobId: string, outcome: Outcome, extra?: ReportExtra): Promise<{ status: string; ignored?: boolean }>;
++  report(
++    jobId: string,
++    outcome: Outcome,
++    extra?: ReportExtra,
++  ): Promise<{ status: string; ignored?: boolean }>;
+   jobState(jobId: string): Promise<{ status: string; cancel_requested: boolean } | null>;
+   /** Tells the agent when a job may have appeared. Polling still runs, so a missed event only costs seconds. */
+   subscribe(onChange: () => void, onStatus?: (status: string) => void): Promise<() => void>;
+@@ -28,7 +44,11 @@ export interface Cloud {
+ }
+ 
+ /** Asks the agent-auth Edge Function for a short-lived access token. */
+-export function httpAuthenticator(cfg: AgentConfig, creds: Pick<StoredCredential, 'agentId' | 'credential'>, fetchFn: typeof fetch = fetch): Authenticator {
++export function httpAuthenticator(
++  cfg: AgentConfig,
++  creds: Pick<StoredCredential, 'agentId' | 'credential'>,
++  fetchFn: typeof fetch = fetch,
++): Authenticator {
+   return async () => {
+     let res: Response;
+     try {
+@@ -44,7 +64,8 @@ export function httpAuthenticator(cfg: AgentConfig, creds: Pick<StoredCredential
+     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+     if (res.status === 403 && body.code === 'revoked') throw new AgentRejectedError('revoked');
+     if (res.status === 401) throw new AgentRejectedError('unauthorized');
+-    if (!res.ok || typeof body.access_token !== 'string') throw new CloudUnavailableError(`Sign-in failed (${res.status}).`);
++    if (!res.ok || typeof body.access_token !== 'string')
++      throw new CloudUnavailableError(`Sign-in failed (${res.status}).`);
+     return {
+       accessToken: body.access_token,
+       expiresAt: Number(body.expires_at) || Math.floor(Date.now() / 1000) + Number(body.expires_in || 3600),
+@@ -56,12 +77,13 @@ export function httpAuthenticator(cfg: AgentConfig, creds: Pick<StoredCredential
+ 
+ type DbError = { code?: string; message?: string };
+ 
+-function makeClient(cfg: AgentConfig, token: () => string) {
++function makeClient(cfg: AgentConfig, token: () => string, fetchFn?: typeof fetch) {
+   return createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+     db: { schema: 'core' },
+     auth: { persistSession: false, autoRefreshToken: false },
+     accessToken: async () => token(),
+     realtime: { params: { eventsPerSecond: 5 } },
++    ...(fetchFn ? { global: { fetch: fetchFn } } : {}),
+   });
+ }
+ const RENEW_BEFORE_SECONDS = 300;
+@@ -76,8 +98,9 @@ export class SupabaseCloud implements Cloud {
+     private readonly authenticate: Authenticator,
+     private readonly log: Logger,
+     private readonly now: () => number = () => Date.now(),
++    fetchFn?: typeof fetch,
+   ) {
+-    this.sb = makeClient(cfg, () => this.session?.accessToken ?? cfg.supabaseAnonKey);
++    this.sb = makeClient(cfg, () => this.session?.accessToken ?? cfg.supabaseAnonKey, fetchFn);
+   }
+ 
+   /** One sign-in at a time; renewed five minutes before it runs out. */
+@@ -142,7 +165,11 @@ export class SupabaseCloud implements Cloud {
+ 
+   async jobState(jobId: string) {
+     await this.token();
+-    const { data, error } = await this.sb.from('agent_jobs').select('status, cancel_requested').eq('id', jobId).maybeSingle();
++    const { data, error } = await this.sb
++      .from('agent_jobs')
++      .select('status, cancel_requested')
++      .eq('id', jobId)
++      .maybeSingle();
+     if (error) this.fail(error);
+     return (data as { status: string; cancel_requested: boolean } | null) ?? null;
+   }
+@@ -152,7 +179,11 @@ export class SupabaseCloud implements Cloud {
+     const s = this.session as Session;
+     const channel = this.sb
+       .channel(`agent-jobs-${s.agentId}`)
+-      .on('postgres_changes', { event: '*', schema: 'core', table: 'agent_jobs', filter: `branch_id=eq.${s.branchId}` }, () => onChange())
++      .on(
++        'postgres_changes',
++        { event: '*', schema: 'core', table: 'agent_jobs', filter: `branch_id=eq.${s.branchId}` },
++        () => onChange(),
++      )
+       .subscribe((status) => onStatus?.(status));
+     return () => void this.sb.removeChannel(channel);
+   }
+diff --git a/agent/src/config.ts b/agent/src/config.ts
+index 306046c..f562e59 100644
+--- a/agent/src/config.ts
++++ b/agent/src/config.ts
+@@ -13,7 +13,10 @@ export type AgentConfig = {
+   logLevel: LogLevel;
+ };
+ 
+-export function resolveHome(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string {
++export function resolveHome(
++  env: NodeJS.ProcessEnv = process.env,
++  platform: string = process.platform,
++): string {
+   if (env.NKPS_AGENT_HOME) return env.NKPS_AGENT_HOME;
+   if (platform === 'win32') return join(env.ProgramData ?? 'C:\\ProgramData', 'NKPS-Agent');
+   return join(env.HOME ?? '/tmp', '.nkps-agent'); // development only; the agent is a Windows service
+@@ -55,7 +58,8 @@ export function parseConfig(raw: unknown): AgentConfig {
+   if (typeof raw !== 'object' || raw === null) throw new ConfigError('config.json is not valid.');
+   const r = raw as Record<string, unknown>;
+   const key = r.supabaseAnonKey;
+-  if (typeof key !== 'string' || key.trim().length < 8) throw new ConfigError('config.json: “supabaseAnonKey” is missing.');
++  if (typeof key !== 'string' || key.trim().length < 8)
++    throw new ConfigError('config.json: “supabaseAnonKey” is missing.');
+   const level = r.logLevel ?? 'info';
+   if (level !== 'debug' && level !== 'info' && level !== 'warn' && level !== 'error') {
+     throw new ConfigError('config.json: “logLevel” must be debug, info, warn or error.');
+diff --git a/agent/src/errors.ts b/agent/src/errors.ts
+index cdab87e..820506c 100644
+--- a/agent/src/errors.ts
++++ b/agent/src/errors.ts
+@@ -10,7 +10,10 @@ export class AgentRejectedError extends Error {
+     public readonly reason: 'revoked' | 'unauthorized',
+     message?: string,
+   ) {
+-    super(message ?? (reason === 'revoked' ? 'This agent was revoked by IT Admin.' : 'This agent is not registered.'));
++    super(
++      message ??
++        (reason === 'revoked' ? 'This agent was revoked by IT Admin.' : 'This agent is not registered.'),
++    );
+   }
+ }
+ 
+diff --git a/agent/src/handlers/ping.ts b/agent/src/handlers/ping.ts
+index 3403c1f..7e9ecf1 100644
+--- a/agent/src/handlers/ping.ts
++++ b/agent/src/handlers/ping.ts
+@@ -3,7 +3,8 @@ import type { Handler } from '../registry';
+ 
+ /** Proves the whole loop works: portal, database, agent, and back. Also reports a few health numbers. */
+ export const ping: Handler = async (payload, ctx) => {
+-  const sentAt = typeof payload === 'object' && payload !== null ? (payload as { sent_at?: unknown }).sent_at : undefined;
++  const sentAt =
++    typeof payload === 'object' && payload !== null ? (payload as { sent_at?: unknown }).sent_at : undefined;
+   return {
+     pong: true,
+     received_at: new Date().toISOString(),
+diff --git a/agent/src/heartbeat.ts b/agent/src/heartbeat.ts
+index de6a27a..1c7fafc 100644
+--- a/agent/src/heartbeat.ts
++++ b/agent/src/heartbeat.ts
+@@ -8,7 +8,11 @@ export type HeartbeatStatus = {
+   free_disk_bytes: number | null;
+ };
+ 
+-export async function collectStatus(version: string, capabilities: string[], diskPath: string): Promise<HeartbeatStatus> {
++export async function collectStatus(
++  version: string,
++  capabilities: string[],
++  diskPath: string,
++): Promise<HeartbeatStatus> {
+   let free: number | null = null;
+   try {
+     const s = await statfs(diskPath);
+diff --git a/agent/src/launcher.ts b/agent/src/launcher.ts
+index ebfb716..d19aa0e 100644
+--- a/agent/src/launcher.ts
++++ b/agent/src/launcher.ts
+@@ -25,7 +25,11 @@ async function main(): Promise<void> {
+   if (isService) {
+     const begun = beginStart(state);
+     state = begun.state;
+-    if (begun.rolledBackFrom) log.error('The new version kept failing to start; going back to the previous one', { bad: begun.rolledBackFrom, now: state.current });
++    if (begun.rolledBackFrom)
++      log.error('The new version kept failing to start; going back to the previous one', {
++        bad: begun.rolledBackFrom,
++        now: state.current,
++      });
+     writeState(paths.state, state);
+   }
+ 
+@@ -35,7 +39,9 @@ async function main(): Promise<void> {
+     process.exit(3);
+   }
+   // eslint-disable-next-line @typescript-eslint/no-require-imports
+-  const mod = require(entry) as { cli: (argv: string[], ctx: { home: string; version: string; console?: boolean }) => Promise<number> };
++  const mod = require(entry) as {
++    cli: (argv: string[], ctx: { home: string; version: string; console?: boolean }) => Promise<number>;
++  };
+   process.exit(await mod.cli(argv, { home, version: state.current, console: true }));
+ }
+ 
+diff --git a/agent/src/log.ts b/agent/src/log.ts
+index bbcef17..1287ec4 100644
+--- a/agent/src/log.ts
++++ b/agent/src/log.ts
+@@ -27,7 +27,14 @@ export type LoggerOptions = {
+ 
+ /** JSON-lines log file with size-based rotation. Writes are synchronous: a crash never loses the last line. */
+ export function createLogger(o: LoggerOptions = {}): Logger {
+-  const { dir, level = 'info', maxBytes = 5 * 1024 * 1024, keep = 5, stdout = false, now = () => new Date() } = o;
++  const {
++    dir,
++    level = 'info',
++    maxBytes = 5 * 1024 * 1024,
++    keep = 5,
++    stdout = false,
++    now = () => new Date(),
++  } = o;
+   const file = dir ? join(dir, 'agent.log') : null;
+   if (dir) mkdirSync(dir, { recursive: true });
+   const secrets = new Set<string>();
+@@ -44,7 +51,10 @@ export function createLogger(o: LoggerOptions = {}): Logger {
+     if (depth > 3) return '[…]';
+     if (Array.isArray(v)) return v.slice(0, 20).map((x) => clean(x, depth + 1));
+     return Object.fromEntries(
+-      Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, SECRET_KEY.test(k) ? '[hidden]' : clean(x, depth + 1)]),
++      Object.entries(v as Record<string, unknown>).map(([k, x]) => [
++        k,
++        SECRET_KEY.test(k) ? '[hidden]' : clean(x, depth + 1),
++      ]),
+     );
+   };
+ 
+@@ -52,13 +62,20 @@ export function createLogger(o: LoggerOptions = {}): Logger {
+     if (!file || !existsSync(file)) return;
+     if (statSync(file).size + incoming <= maxBytes) return;
+     rmSync(`${file}.${keep}`, { force: true });
+-    for (let i = keep - 1; i >= 1; i--) if (existsSync(`${file}.${i}`)) renameSync(`${file}.${i}`, `${file}.${i + 1}`);
++    for (let i = keep - 1; i >= 1; i--)
++      if (existsSync(`${file}.${i}`)) renameSync(`${file}.${i}`, `${file}.${i + 1}`);
+     renameSync(file, `${file}.1`);
+   }
+ 
+   function write(lvl: LogLevel, msg: string, meta?: Record<string, unknown>) {
+     if (ORDER[lvl] < ORDER[level]) return;
+-    const line = JSON.stringify({ t: now().toISOString(), level: lvl, msg: hide(msg), ...(meta ? (clean(meta) as object) : {}) }) + '\n';
++    const line =
++      JSON.stringify({
++        t: now().toISOString(),
++        level: lvl,
++        msg: hide(msg),
++        ...(meta ? (clean(meta) as object) : {}),
++      }) + '\n';
+     if (file) {
+       try {
+         rotate(Buffer.byteLength(line));
+diff --git a/agent/src/runner.ts b/agent/src/runner.ts
+index 3714ddd..11ac9e6 100644
+--- a/agent/src/runner.ts
++++ b/agent/src/runner.ts
+@@ -6,7 +6,12 @@ import type { HandlerRegistry, Job } from './registry';
+ import { sleep } from './backoff';
+ 
+ type Why = 'timeout' | 'cancel' | 'shutdown';
+-export type RunResult = { jobId: string; outcome: 'done' | 'failed' | 'cancelled'; retry: boolean; error?: string };
++export type RunResult = {
++  jobId: string;
++  outcome: 'done' | 'failed' | 'cancelled';
++  retry: boolean;
++  error?: string;
++};
+ 
+ export type RunnerOptions = {
+   cloud: Cloud;
+@@ -37,7 +42,8 @@ export class JobRunner {
+ 
+   async run(job: Job): Promise<RunResult> {
+     const { cloud, registry, log } = this.o;
+-    const jlog = (msg: string, extra: Record<string, unknown> = {}) => log.info(msg, { job: job.id, type: job.type, attempt: job.attempts, ...extra });
++    const jlog = (msg: string, extra: Record<string, unknown> = {}) =>
++      log.info(msg, { job: job.id, type: job.type, attempt: job.attempts, ...extra });
+     const handler = registry.get(job.type);
+     if (!handler) {
+       // Cannot happen when claiming by our own types, but never leave a job hanging.
+@@ -78,19 +84,37 @@ export class JobRunner {
+       await this.safeReport(job, 'running');
+       jlog('job started');
+       const result = await Promise.race([
+-        handler(job.payload, { job, signal: ac.signal, log, agent: { version: this.o.version, hostname: hostname() } }),
+-        new Promise<never>((_, reject) => ac.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
++        handler(job.payload, {
++          job,
++          signal: ac.signal,
++          log,
++          agent: { version: this.o.version, hostname: hostname() },
++        }),
++        new Promise<never>((_, reject) =>
++          ac.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }),
++        ),
+       ]);
+       const size = Buffer.byteLength(JSON.stringify(result ?? null));
+       if (size > (this.o.maxResultBytes ?? 60_000)) {
+-        return await this.finish(job, 'failed', { error: 'The job produced too large a result.', retry: false });
++        return await this.finish(job, 'failed', {
++          error: 'The job produced too large a result.',
++          retry: false,
++        });
+       }
+       jlog('job done');
+       return await this.finish(job, 'done', { result: result ?? null });
+     } catch (e) {
+       if (reason === 'cancel') return await this.finish(job, 'cancelled', { error: 'Stopped on request.' });
+-      if (reason === 'timeout') return await this.finish(job, 'failed', { error: `Took longer than ${job.timeout_seconds} seconds.`, retry: true });
+-      if (reason === 'shutdown') return await this.finish(job, 'failed', { error: 'The agent was stopped; the job will run again.', retry: true });
++      if (reason === 'timeout')
++        return await this.finish(job, 'failed', {
++          error: `Took longer than ${job.timeout_seconds} seconds.`,
++          retry: true,
++        });
++      if (reason === 'shutdown')
++        return await this.finish(job, 'failed', {
++          error: 'The agent was stopped; the job will run again.',
++          retry: true,
++        });
+       const permanent = e instanceof PermanentError;
+       log.warn('job failed', { job: job.id, type: job.type, error: messageOf(e), permanent });
+       return await this.finish(job, 'failed', { error: messageOf(e).slice(0, 500), retry: !permanent });
+@@ -101,17 +125,27 @@ export class JobRunner {
+     }
+   }
+ 
+-  private async finish(job: Job, outcome: 'done' | 'failed' | 'cancelled', extra: { result?: unknown; error?: string; retry?: boolean }): Promise<RunResult> {
++  private async finish(
++    job: Job,
++    outcome: 'done' | 'failed' | 'cancelled',
++    extra: { result?: unknown; error?: string; retry?: boolean },
++  ): Promise<RunResult> {
+     await this.safeReport(job, outcome, extra, 3);
+     return { jobId: job.id, outcome, retry: extra.retry ?? false, error: extra.error };
+   }
+ 
+   /** Reports with a few quick retries. If it still fails, the server's own timeout puts the job back in the queue. */
+-  private async safeReport(job: Job, outcome: Outcome, extra: { result?: unknown; error?: string; retry?: boolean } = {}, tries = 1) {
++  private async safeReport(
++    job: Job,
++    outcome: Outcome,
++    extra: { result?: unknown; error?: string; retry?: boolean } = {},
++    tries = 1,
++  ) {
+     for (let i = 1; i <= tries; i++) {
+       try {
+         const r = await this.o.cloud.report(job.id, outcome, extra);
+-        if (r.ignored) this.o.log.info('job was already closed by the portal', { job: job.id, status: r.status });
++        if (r.ignored)
++          this.o.log.info('job was already closed by the portal', { job: job.id, status: r.status });
+         return;
+       } catch (e) {
+         if (e instanceof AgentRejectedError) throw e;
+diff --git a/agent/src/secrets.ts b/agent/src/secrets.ts
+index 34b54a6..49a5dc7 100644
+--- a/agent/src/secrets.ts
++++ b/agent/src/secrets.ts
+@@ -4,7 +4,13 @@ import { spawn } from 'node:child_process';
+ import { ConfigError } from './errors';
+ 
+ /** What the computer remembers after pairing. The credential is the agent's long-lived password. */
+-export type StoredCredential = { agentId: string; branchId: string; name: string; credential: string; registeredAt: string };
++export type StoredCredential = {
++  agentId: string;
++  branchId: string;
++  name: string;
++  credential: string;
++  registeredAt: string;
++};
+ 
+ export interface SecretStore {
+   save(c: StoredCredential): Promise<void>;
+@@ -18,25 +24,35 @@ export type PowerShellRunner = (script: string, stdin: string) => Promise<string
+ 
+ export const defaultPowerShell: PowerShellRunner = (script, stdin) =>
+   new Promise((resolve, reject) => {
+-    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+-      windowsHide: true,
+-    });
++    const ps = spawn(
++      'powershell.exe',
++      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
++      {
++        windowsHide: true,
++      },
++    );
+     let out = '';
+     let err = '';
+     ps.stdout.on('data', (d) => (out += d));
+     ps.stderr.on('data', (d) => (err += d));
+     ps.on('error', reject);
+-    ps.on('close', (code) => (code === 0 ? resolve(out.trim()) : reject(new Error(`PowerShell failed (${code}): ${err.trim().slice(0, 200)}`))));
++    ps.on('close', (code) =>
++      code === 0
++        ? resolve(out.trim())
++        : reject(new Error(`PowerShell failed (${code}): ${err.trim().slice(0, 200)}`)),
++    );
+     ps.stdin.end(stdin);
+   });
+ 
+ // The secret travels on stdin, never on the command line (command lines are visible to other programs).
+ // LocalMachine scope: the installer (an administrator) and the service account can both read it, other computers cannot.
+ const ENTROPY = 'NKPS-Agent-credential-v1';
+-const PROTECT = `Add-Type -AssemblyName System.Security; $in = [Console]::In.ReadToEnd().Trim(); ` +
++const PROTECT =
++  `Add-Type -AssemblyName System.Security; $in = [Console]::In.ReadToEnd().Trim(); ` +
+   `$b = [Convert]::FromBase64String($in); $e = [Text.Encoding]::UTF8.GetBytes('${ENTROPY}'); ` +
+   `[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect($b, $e, 'LocalMachine'))`;
+-const UNPROTECT = `Add-Type -AssemblyName System.Security; $in = [Console]::In.ReadToEnd().Trim(); ` +
++const UNPROTECT =
++  `Add-Type -AssemblyName System.Security; $in = [Console]::In.ReadToEnd().Trim(); ` +
+   `$b = [Convert]::FromBase64String($in); $e = [Text.Encoding]::UTF8.GetBytes('${ENTROPY}'); ` +
+   `[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect($b, $e, 'LocalMachine'))`;
+ export const DPAPI_SCRIPTS = { PROTECT, UNPROTECT };
+@@ -55,7 +71,8 @@ function readEnvelope(file: string): FileEnvelope | null {
+     return null;
+   }
+   const env = JSON.parse(text.replace(/^\uFEFF/, '')) as FileEnvelope;
+-  if (env.v !== 1 || typeof env.data !== 'string') throw new ConfigError('The saved credential is not readable. Pair the agent again.');
++  if (env.v !== 1 || typeof env.data !== 'string')
++    throw new ConfigError('The saved credential is not readable. Pair the agent again.');
+   return env;
+ }
+ 
+@@ -69,12 +86,17 @@ export class DpapiSecretStore implements SecretStore {
+     const plain = Buffer.from(JSON.stringify(c), 'utf8').toString('base64');
+     const data = await this.run(PROTECT, plain);
+     if (!data) throw new Error('Encrypting the credential failed.');
+-    writeAtomic(this.file, JSON.stringify({ v: 1, scheme: 'dpapi-machine', data } satisfies FileEnvelope), 0o600);
++    writeAtomic(
++      this.file,
++      JSON.stringify({ v: 1, scheme: 'dpapi-machine', data } satisfies FileEnvelope),
++      0o600,
++    );
+   }
+   async load(): Promise<StoredCredential | null> {
+     const env = readEnvelope(this.file);
+     if (!env) return null;
+-    if (env.scheme !== 'dpapi-machine') throw new ConfigError('The saved credential was not made on Windows. Pair the agent again.');
++    if (env.scheme !== 'dpapi-machine')
++      throw new ConfigError('The saved credential was not made on Windows. Pair the agent again.');
+     const plain = await this.run(UNPROTECT, env.data);
+     return JSON.parse(Buffer.from(plain, 'base64').toString('utf8')) as StoredCredential;
+   }
+@@ -84,7 +106,11 @@ export class DpapiSecretStore implements SecretStore {
+ export class PlainDevSecretStore implements SecretStore {
+   constructor(private readonly file: string) {}
+   async save(c: StoredCredential): Promise<void> {
+-    writeAtomic(this.file, JSON.stringify({ v: 1, scheme: 'plain-dev', data: JSON.stringify(c) } satisfies FileEnvelope), 0o600);
++    writeAtomic(
++      this.file,
++      JSON.stringify({ v: 1, scheme: 'plain-dev', data: JSON.stringify(c) } satisfies FileEnvelope),
++      0o600,
++    );
+     try {
+       chmodSync(this.file, 0o600);
+     } catch {
+@@ -94,7 +120,8 @@ export class PlainDevSecretStore implements SecretStore {
+   async load(): Promise<StoredCredential | null> {
+     const env = readEnvelope(this.file);
+     if (!env) return null;
+-    if (env.scheme !== 'plain-dev') throw new ConfigError('The saved credential is encrypted for Windows and cannot be read here.');
++    if (env.scheme !== 'plain-dev')
++      throw new ConfigError('The saved credential is encrypted for Windows and cannot be read here.');
+     return JSON.parse(env.data) as StoredCredential;
+   }
+ }
+diff --git a/agent/src/update/key.ts b/agent/src/update/key.ts
+index 60a72e5..785925d 100644
+--- a/agent/src/update/key.ts
++++ b/agent/src/update/key.ts
+@@ -2,4 +2,6 @@
+ // Without it (a development build) the agent never installs updates.
+ declare const __UPDATE_PUBLIC_KEY__: string | undefined;
+ export const UPDATE_PUBLIC_KEY: string | null =
+-  typeof __UPDATE_PUBLIC_KEY__ === 'string' && __UPDATE_PUBLIC_KEY__.length > 0 ? __UPDATE_PUBLIC_KEY__ : null;
++  typeof __UPDATE_PUBLIC_KEY__ === 'string' && __UPDATE_PUBLIC_KEY__.length > 0
++    ? __UPDATE_PUBLIC_KEY__
++    : null;
+diff --git a/agent/src/update/manifest.ts b/agent/src/update/manifest.ts
+index 1187788..d9ae0b9 100644
+--- a/agent/src/update/manifest.ts
++++ b/agent/src/update/manifest.ts
+@@ -42,7 +42,8 @@ const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.zip$/;
+ 
+ /** Checks the signature first, and only then reads the contents. Throws UpdateRejected with a plain reason. */
+ export function readManifest(bytes: Uint8Array, signatureB64: string, key: KeyObject): Manifest {
+-  if (!verifySignature(bytes, signatureB64, key)) throw new UpdateRejected('The release signature is not valid.');
++  if (!verifySignature(bytes, signatureB64, key))
++    throw new UpdateRejected('The release signature is not valid.');
+   let m: Partial<Manifest>;
+   try {
+     m = JSON.parse(Buffer.from(bytes).toString('utf8')) as Partial<Manifest>;
+@@ -50,10 +51,21 @@ export function readManifest(bytes: Uint8Array, signatureB64: string, key: KeyOb
+     throw new UpdateRejected('The release manifest is not readable.');
+   }
+   const p = m.package;
+-  if (m.format !== 1 || !isVersion(m.version) || !p || typeof p.name !== 'string' || !SAFE_NAME.test(p.name)) {
++  if (
++    m.format !== 1 ||
++    !isVersion(m.version) ||
++    !p ||
++    typeof p.name !== 'string' ||
++    !SAFE_NAME.test(p.name)
++  ) {
+     throw new UpdateRejected('The release manifest is not in the expected format.');
+   }
+-  if (typeof p.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(p.sha256) || !Number.isInteger(p.size) || p.size < 1) {
++  if (
++    typeof p.sha256 !== 'string' ||
++    !/^[0-9a-f]{64}$/.test(p.sha256) ||
++    !Number.isInteger(p.size) ||
++    p.size < 1
++  ) {
+     throw new UpdateRejected('The release manifest is not in the expected format.');
+   }
+   return m as Manifest;
+diff --git a/agent/src/update/state.ts b/agent/src/update/state.ts
+index 7b46d01..8d2062c 100644
+--- a/agent/src/update/state.ts
++++ b/agent/src/update/state.ts
+@@ -44,7 +44,9 @@ export function writeState(file: string, s: ReleaseState): void {
+ /** The newest release folder on disk, used the very first time (the installer puts one there). */
+ export function newestRelease(releasesDir: string): string | null {
+   if (!existsSync(releasesDir)) return null;
+-  const versions = readdirSync(releasesDir).filter((d) => isVersion(d) && existsSync(join(releasesDir, d, 'agent.js')));
++  const versions = readdirSync(releasesDir).filter(
++    (d) => isVersion(d) && existsSync(join(releasesDir, d, 'agent.js')),
++  );
+   return versions.sort(compareVersions).at(-1) ?? null;
+ }
+ 
+@@ -53,7 +55,13 @@ export function beginStart(s: ReleaseState): { state: ReleaseState; rolledBackFr
+   if (s.state !== 'trial') return { state: s, rolledBackFrom: null };
+   if (s.starts >= MAX_TRIAL_STARTS && s.previous) {
+     return {
+-      state: { current: s.previous, previous: null, state: 'ok', starts: 0, bad: [...new Set([...s.bad, s.current])] },
++      state: {
++        current: s.previous,
++        previous: null,
++        state: 'ok',
++        starts: 0,
++        bad: [...new Set([...s.bad, s.current])],
++      },
+       rolledBackFrom: s.current,
+     };
+   }
+diff --git a/agent/src/update/updater.ts b/agent/src/update/updater.ts
+index 5d840d7..f684687 100644
+--- a/agent/src/update/updater.ts
++++ b/agent/src/update/updater.ts
+@@ -45,23 +45,36 @@ export async function checkForUpdate(o: UpdaterOptions): Promise<UpdateOutcome>
+ 
+     const state = readState(o.paths.state);
+     const running = state?.current ?? o.currentVersion;
+-    if (compareVersions(manifest.version, running) <= 0) return { status: 'up-to-date', version: manifest.version };
++    if (compareVersions(manifest.version, running) <= 0)
++      return { status: 'up-to-date', version: manifest.version };
+     if (state?.bad.includes(manifest.version)) {
+-      return { status: 'skipped', version: manifest.version, reason: 'This version failed to start here before.' };
++      return {
++        status: 'skipped',
++        version: manifest.version,
++        reason: 'This version failed to start here before.',
++      };
+     }
+-    if (state?.state === 'trial') return { status: 'skipped', version: manifest.version, reason: 'The current version has not proved itself yet.' };
++    if (state?.state === 'trial')
++      return {
++        status: 'skipped',
++        version: manifest.version,
++        reason: 'The current version has not proved itself yet.',
++      };
+ 
+     const pkg = await download(`${o.baseUrl}/${manifest.package.name}`, max, fetchFn);
+     const sha = createHash('sha256').update(pkg).digest('hex');
+     if (pkg.length !== manifest.package.size || sha !== manifest.package.sha256) {
+-      throw new UpdateRejected('The update package does not match the signed release (it may have been tampered with).');
++      throw new UpdateRejected(
++        'The update package does not match the signed release (it may have been tampered with).',
++      );
+     }
+ 
+     mkdirSync(o.paths.releases, { recursive: true });
+     const staging = join(o.paths.releases, `.staging-${randomBytes(4).toString('hex')}`);
+     try {
+       safeExtract(pkg, staging);
+-      if (!existsSync(join(staging, 'agent.js'))) throw new UpdateRejected('The update package has no agent.js.');
++      if (!existsSync(join(staging, 'agent.js')))
++        throw new UpdateRejected('The update package has no agent.js.');
+       const final = join(o.paths.releases, manifest.version);
+       rmSync(final, { recursive: true, force: true });
+       renameSync(staging, final);
+@@ -69,7 +82,10 @@ export async function checkForUpdate(o: UpdaterOptions): Promise<UpdateOutcome>
+       rmSync(staging, { recursive: true, force: true });
+     }
+ 
+-    const next = stageRelease(state ?? { current: o.currentVersion, previous: null, state: 'ok', starts: 0, bad: [] }, manifest.version);
++    const next = stageRelease(
++      state ?? { current: o.currentVersion, previous: null, state: 'ok', starts: 0, bad: [] },
++      manifest.version,
++    );
+     writeState(o.paths.state, next);
+     pruneReleases(o.paths.releases, next);
+     o.log.info('update staged', { from: running, to: manifest.version });
+diff --git a/agent/src/update/zip.ts b/agent/src/update/zip.ts
+index 3fa5b59..2f52fc0 100644
+--- a/agent/src/update/zip.ts
++++ b/agent/src/update/zip.ts
+@@ -4,7 +4,11 @@ import { unzipSync } from 'fflate';
+ import { UpdateRejected } from './manifest';
+ 
+ export type ExtractLimits = { maxEntries: number; maxTotalBytes: number; maxFileBytes: number };
+-export const DEFAULT_LIMITS: ExtractLimits = { maxEntries: 500, maxTotalBytes: 100 * 1024 * 1024, maxFileBytes: 50 * 1024 * 1024 };
++export const DEFAULT_LIMITS: ExtractLimits = {
++  maxEntries: 500,
++  maxTotalBytes: 100 * 1024 * 1024,
++  maxFileBytes: 50 * 1024 * 1024,
++};
+ 
+ /**
+  * Unpacks a release into `dest`. Refuses anything that could write outside it (“zip slip”: ../ paths, absolute
+@@ -20,7 +24,8 @@ export function safeExtract(zip: Uint8Array, dest: string, limits: ExtractLimits
+         count += 1;
+         total += f.originalSize;
+         if (count > limits.maxEntries) throw new UpdateRejected('The update package has too many files.');
+-        if (f.originalSize > limits.maxFileBytes || total > limits.maxTotalBytes) throw new UpdateRejected('The update package is too large when unpacked.');
++        if (f.originalSize > limits.maxFileBytes || total > limits.maxTotalBytes)
++          throw new UpdateRejected('The update package is too large when unpacked.');
+         return true;
+       },
+     });
+@@ -33,11 +38,16 @@ export function safeExtract(zip: Uint8Array, dest: string, limits: ExtractLimits
+   const written: string[] = [];
+   for (const [name, data] of Object.entries(files)) {
+     if (name.endsWith('/')) continue; // directory entry
+-    if (/^([a-zA-Z]:|[\\/])/.test(name) || name.includes('\\') || name.split('/').some((p) => p === '..' || p === '')) {
++    if (
++      /^([a-zA-Z]:|[\\/])/.test(name) ||
++      name.includes('\\') ||
++      name.split('/').some((p) => p === '..' || p === '')
++    ) {
+       throw new UpdateRejected(`The update package contains an unsafe path (${name.slice(0, 60)}).`);
+     }
+     const target = resolve(join(root, name));
+-    if (!target.startsWith(root + sep)) throw new UpdateRejected('The update package contains an unsafe path.');
++    if (!target.startsWith(root + sep))
++      throw new UpdateRejected('The update package contains an unsafe path.');
+     mkdirSync(dirname(target), { recursive: true });
+     writeFileSync(target, data, { mode: 0o644 });
+     written.push(name);
+diff --git a/agent/test/agent.test.ts b/agent/test/agent.test.ts
+new file mode 100644
+index 0000000..1f74acd
+--- /dev/null
++++ b/agent/test/agent.test.ts
+@@ -0,0 +1,201 @@
++import { afterEach, describe, expect, it } from 'vitest';
++import { Agent, type AgentOptions } from '../src/agent';
++import { AgentRejectedError, CloudUnavailableError } from '../src/errors';
++import { silentLogger } from '../src/log';
++import { HandlerRegistry } from '../src/registry';
++import { FakeCloud, job, until, wait } from './helpers';
++
++const running: Agent[] = [];
++afterEach(async () => {
++  await Promise.all(running.splice(0).map((a) => a.stop(50)));
++});
++
++function start(
++  cloud: FakeCloud,
++  register: (r: HandlerRegistry) => void = (r) => r.register('ping', async () => ({ pong: 1 })),
++  extra: Partial<AgentOptions> = {},
++) {
++  const registry = new HandlerRegistry();
++  register(registry);
++  const agent = new Agent({
++    cloud,
++    registry,
++    log: silentLogger,
++    version: '1.0.0',
++    dataDir: '/tmp',
++    msPerSecond: 20,
++    updateFirstDelayMs: 60_000,
++    ...extra,
++  });
++  running.push(agent);
++  const done = agent.run();
++  return { agent, done };
++}
++
++describe('Agent', () => {
++  it('connects, sends heartbeats on schedule and runs a queued job', async () => {
++    const cloud = new FakeCloud();
++    const j = job();
++    cloud.queue.push(j);
++    start(cloud);
++    await until(() => cloud.final(j.id)?.outcome === 'done', 2000, 'the job to finish');
++    await until(() => cloud.heartbeats.length >= 3, 2000, 'three heartbeats');
++    expect(cloud.heartbeats[0]).toMatchObject({ version: '1.0.0', capabilities: ['ping'] });
++    expect(cloud.heartbeats[0]?.hostname).toBeTruthy();
++  });
++
++  it('claims only the job types it has handlers for', async () => {
++    const cloud = new FakeCloud();
++    const other = job({ type: 'print.pdf' });
++    cloud.queue.push(other);
++    start(cloud);
++    await wait(150);
++    expect(cloud.queue).toContain(other);
++  });
++
++  it('a wake-up from live updates picks up a job before the next poll', async () => {
++    const cloud = new FakeCloud();
++    cloud.config = { ...cloud.config, poll_seconds: 600 }; // 12 s at test speed: only the wake-up can be this fast
++    start(cloud);
++    await until(() => cloud.subscribed === 1, 2000, 'live updates to start');
++    await wait(80);
++    const j = job();
++    cloud.queue.push(j);
++    cloud.onChange?.();
++    await until(() => cloud.final(j.id)?.outcome === 'done', 1000, 'the job to run on the wake-up');
++  });
++
++  it('keeps polling when live updates cannot start', async () => {
++    const cloud = new FakeCloud();
++    cloud.failures.subscribe.push(new Error('websocket blocked by the firewall'));
++    const j = job();
++    start(cloud);
++    await wait(100);
++    cloud.queue.push(j);
++    await until(() => cloud.final(j.id)?.outcome === 'done', 2000, 'the job to be found by polling');
++  });
++
++  it('drains a whole backlog one job at a time, in order', async () => {
++    const cloud = new FakeCloud();
++    const order: string[] = [];
++    let concurrent = 0;
++    let maxConcurrent = 0;
++    const jobs = Array.from({ length: 6 }, (_, i) => job({ payload: { i } }));
++    cloud.queue.push(...jobs);
++    start(cloud, (r) =>
++      r.register('ping', async (p) => {
++        maxConcurrent = Math.max(maxConcurrent, ++concurrent);
++        order.push(String((p as { i: number }).i));
++        await wait(10);
++        concurrent--;
++      }),
++    );
++    await until(() => order.length === 6, 3000, 'all jobs');
++    expect(order).toEqual(['0', '1', '2', '3', '4', '5']);
++    expect(maxConcurrent).toBe(1);
++  });
++
++  it('survives the portal being unreachable and carries on afterwards', async () => {
++    const cloud = new FakeCloud();
++    const down = () => new CloudUnavailableError('offline');
++    cloud.failures.getConfig.push(down(), down());
++    cloud.failures.heartbeat.push(down());
++    cloud.failures.claim.push(down(), down());
++    const j = job();
++    cloud.queue.push(j);
++    const { agent } = start(cloud);
++    await until(() => cloud.final(j.id)?.outcome === 'done', 5000, 'recovery');
++    await until(() => agent.getState() === 'running', 5000, 'the connection to come back');
++  });
++
++  it('when the portal revokes the agent it stops taking jobs and stays alive', async () => {
++    const cloud = new FakeCloud();
++    const { agent } = start(cloud, undefined, { blockedRetryMs: 60_000 });
++    await until(() => agent.getState() === 'running', 2000, 'connection');
++    cloud.failures.heartbeat.push(new AgentRejectedError('revoked'));
++    await until(() => agent.getState() === 'blocked', 2000, 'the blocked state');
++    const j = job();
++    cloud.queue.push(j);
++    const before = cloud.claimCalls;
++    await wait(200);
++    expect(cloud.queue).toContain(j);
++    expect(cloud.claimCalls).toBe(before);
++  });
++
++  it('stop() ends the loops, closes the connection and waits for no one', async () => {
++    const cloud = new FakeCloud();
++    const { agent, done } = start(cloud);
++    await until(() => agent.getState() === 'running', 2000, 'connection');
++    await agent.stop();
++    expect(await done).toBe('stopped');
++    expect(cloud.closed).toBe(true);
++    expect(agent.getState()).toBe('stopped');
++  });
++
++  it('stop() asks a running job to stop after the grace period; the job is retried', async () => {
++    const cloud = new FakeCloud();
++    const j = job({ timeout_seconds: 60 });
++    cloud.queue.push(j);
++    const { agent, done } = start(cloud, (r) =>
++      r.register(
++        'ping',
++        (_p, ctx) =>
++          new Promise((_res, rej) => ctx.signal.addEventListener('abort', () => rej(new Error('x')))),
++      ),
++    );
++    await until(
++      () => cloud.reports.some((r) => r.jobId === j.id && r.outcome === 'running'),
++      2000,
++      'the job to start',
++    );
++    await agent.stop(50);
++    await done;
++    expect(cloud.final(j.id)?.extra).toMatchObject({ retry: true });
++  });
++
++  it('marks this version healthy once, after the first successful report', async () => {
++    const cloud = new FakeCloud();
++    let healthy = 0;
++    start(cloud, undefined, { onHealthy: () => healthy++ });
++    await until(() => cloud.heartbeats.length >= 3, 2000, 'heartbeats');
++    expect(healthy).toBe(1);
++  });
++
++  it('an update that is staged ends the run with the “update” reason, after the current job', async () => {
++    const cloud = new FakeCloud();
++    let finished = false;
++    const j = job();
++    cloud.queue.push(j);
++    const { done } = start(
++      cloud,
++      (r) =>
++        r.register('ping', async () => {
++          await wait(150);
++          finished = true;
++        }),
++      {
++        updateFirstDelayMs: 40,
++        checkForUpdate: async () => ({ status: 'staged', version: '1.1.0' }),
++      },
++    );
++    expect(await done).toBe('update');
++    expect(finished).toBe(true);
++    expect(cloud.final(j.id)?.outcome).toBe('done');
++  });
++
++  it('keeps running when an update is refused or the check fails', async () => {
++    const cloud = new FakeCloud();
++    let calls = 0;
++    const { agent } = start(cloud, undefined, {
++      updateFirstDelayMs: 20,
++      checkForUpdate: async () => {
++        calls++;
++        if (calls === 1) return { status: 'rejected', reason: 'bad signature' };
++        throw new Error('network');
++      },
++    });
++    await until(() => calls >= 1, 2000, 'an update check');
++    await wait(100);
++    expect(agent.getState()).toBe('running');
++  });
++});
+diff --git a/agent/test/basics.test.ts b/agent/test/basics.test.ts
+new file mode 100644
+index 0000000..810e84a
+--- /dev/null
++++ b/agent/test/basics.test.ts
+@@ -0,0 +1,176 @@
++import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { describe, expect, it } from 'vitest';
++import { backoffDelay, sleep } from '../src/backoff';
++import { parseConfig, resolveHome } from '../src/config';
++import { ConfigError } from '../src/errors';
++import { createLogger } from '../src/log';
++import { HandlerRegistry } from '../src/registry';
++import {
++  createSecretStore,
++  DPAPI_SCRIPTS,
++  DpapiSecretStore,
++  PlainDevSecretStore,
++  type StoredCredential,
++} from '../src/secrets';
++
++const tmp = () => mkdtempSync(join(tmpdir(), 'nkps-agent-'));
++
++describe('backoff', () => {
++  it('doubles from 1 second and stops at 5 minutes', () => {
++    const none = { jitter: 0 };
++    expect([1, 2, 3, 4, 5].map((n) => backoffDelay(n, none))).toEqual([1000, 2000, 4000, 8000, 16000]);
++    expect(backoffDelay(30, none)).toBe(300_000);
++    expect(backoffDelay(500, none)).toBe(300_000);
++  });
++  it('spreads retries by up to 20 percent and never exceeds the cap', () => {
++    expect(backoffDelay(3, { random: () => 0 })).toBe(3200);
++    expect(backoffDelay(3, { random: () => 1 })).toBe(4800);
++    expect(backoffDelay(30, { random: () => 1 })).toBe(300_000);
++  });
++  it('a sleep ends early when told to', async () => {
++    const ac = new AbortController();
++    const t = Date.now();
++    setTimeout(() => ac.abort(), 20);
++    await sleep(5000, ac.signal);
++    expect(Date.now() - t).toBeLessThan(500);
++    await sleep(5000, ac.signal); // already aborted: returns at once
++  });
++});
++
++describe('config', () => {
++  const ok = {
++    supabaseUrl: 'https://abc.supabase.co/',
++    supabaseAnonKey: 'anon-key-123',
++    releaseBaseUrl: 'https://rel.example.com/agent/',
++  };
++  it('accepts a good config and tidies addresses', () => {
++    expect(parseConfig(ok)).toEqual({
++      supabaseUrl: 'https://abc.supabase.co',
++      supabaseAnonKey: 'anon-key-123',
++      releaseBaseUrl: 'https://rel.example.com/agent',
++      logLevel: 'info',
++    });
++    expect(parseConfig({ ...ok, releaseBaseUrl: '' }).releaseBaseUrl).toBeNull();
++  });
++  it('allows plain http only for this computer', () => {
++    expect(parseConfig({ ...ok, supabaseUrl: 'http://127.0.0.1:3000' }).supabaseUrl).toBe(
++      'http://127.0.0.1:3000',
++    );
++    expect(() => parseConfig({ ...ok, supabaseUrl: 'http://abc.supabase.co' })).toThrow(/https/);
++    expect(() => parseConfig({ ...ok, releaseBaseUrl: 'http://evil.example.com' })).toThrow(/https/);
++  });
++  it.each([
++    ['not an object', 'x'],
++    ['no url', { ...ok, supabaseUrl: undefined }],
++    ['bad url', { ...ok, supabaseUrl: 'nope' }],
++    ['no key', { ...ok, supabaseAnonKey: '' }],
++    ['bad level', { ...ok, logLevel: 'loud' }],
++  ])('rejects %s in plain words', (_n, raw) => {
++    expect(() => parseConfig(raw)).toThrow(ConfigError);
++  });
++  it('finds its folder', () => {
++    expect(resolveHome({ NKPS_AGENT_HOME: '/x' }, 'win32')).toBe('/x');
++    expect(resolveHome({ ProgramData: 'D:\\PD' }, 'win32')).toContain('NKPS-Agent');
++  });
++});
++
++describe('log', () => {
++  it('writes JSON lines, hides secrets, and respects the level', () => {
++    const dir = tmp();
++    const log = createLogger({ dir, level: 'info' });
++    log.addSecret('s3cr3t-credential-value');
++    log.debug('too quiet');
++    log.info('hello s3cr3t-credential-value', {
++      credential: 'abc',
++      nested: { token: 'zzz', note: 'has s3cr3t-credential-value inside' },
++      ok: 1,
++    });
++    const text = readFileSync(join(dir, 'agent.log'), 'utf8');
++    expect(text).not.toContain('s3cr3t-credential-value');
++    expect(text).not.toContain('zzz');
++    expect(text).not.toContain('too quiet');
++    const line = JSON.parse(text.trim());
++    expect(line).toMatchObject({ level: 'info', ok: 1, credential: '[hidden]' });
++  });
++  it('rotates by size and keeps a fixed number of old files', () => {
++    const dir = tmp();
++    const log = createLogger({ dir, maxBytes: 600, keep: 3 });
++    for (let i = 0; i < 80; i++) log.info(`line number ${i} ${'x'.repeat(40)}`);
++    const files = readdirSync(dir).sort();
++    expect(files).toEqual(['agent.log', 'agent.log.1', 'agent.log.2', 'agent.log.3']);
++    for (const f of files) expect(statSync(join(dir, f)).size).toBeLessThanOrEqual(700);
++    expect(readFileSync(join(dir, 'agent.log'), 'utf8')).toContain('line number 79');
++  });
++  it('never throws when the folder disappears', () => {
++    const dir = tmp();
++    const log = createLogger({ dir });
++    writeFileSync(join(dir, 'agent.log'), '');
++    expect(() => log.error('still fine')).not.toThrow();
++  });
++});
++
++describe('secret store', () => {
++  const cred: StoredCredential = {
++    agentId: 'a',
++    branchId: 'b',
++    name: 'Front office',
++    credential: 'PLAIN-SECRET-VALUE-0123456789',
++    registeredAt: 'now',
++  };
++
++  it('DPAPI: the secret goes in on stdin, never in the script, and is not written in clear', async () => {
++    const calls: { script: string; stdin: string }[] = [];
++    // A pretend DPAPI: "encrypts" by reversing the base64 text.
++    const fake = async (script: string, stdin: string) => {
++      calls.push({ script, stdin });
++      return script === DPAPI_SCRIPTS.PROTECT
++        ? [...stdin.trim()].reverse().join('')
++        : [...stdin.trim()].reverse().join('');
++    };
++    const file = join(tmp(), 'credential.json');
++    const store = new DpapiSecretStore(file, fake);
++    await store.save(cred);
++    const onDisk = readFileSync(file, 'utf8');
++    expect(onDisk).not.toContain('PLAIN-SECRET-VALUE');
++    expect(onDisk).not.toContain(Buffer.from(cred.credential).toString('base64'));
++    expect(JSON.parse(onDisk)).toMatchObject({ v: 1, scheme: 'dpapi-machine' });
++    expect(calls[0]?.script).not.toContain('PLAIN-SECRET');
++    expect(calls[0]?.script).toContain('LocalMachine');
++    expect(Buffer.from(calls[0]?.stdin ?? '', 'base64').toString()).toContain('PLAIN-SECRET-VALUE');
++    expect(await store.load()).toEqual(cred);
++    expect(statSync(file).mode & 0o077).toBe(0);
++  });
++  it('returns null before pairing and refuses a file made another way', async () => {
++    const file = join(tmp(), 'credential.json');
++    expect(await new DpapiSecretStore(file, async () => '').load()).toBeNull();
++    await new PlainDevSecretStore(file).save(cred);
++    await expect(new DpapiSecretStore(file, async () => '').load()).rejects.toThrow(/not made on Windows/);
++  });
++  it('plain storage is development only and must be switched on', async () => {
++    const file = join(tmp(), 'c.json');
++    expect(() => createSecretStore(file, { platform: 'linux', env: {} })).toThrow(/Windows/);
++    const store = createSecretStore(file, {
++      platform: 'linux',
++      env: { NKPS_AGENT_ALLOW_PLAIN_SECRETS: '1' },
++    });
++    await store.save(cred);
++    expect(await store.load()).toEqual(cred);
++    expect(createSecretStore(file, { platform: 'win32', run: async () => '' })).toBeInstanceOf(
++      DpapiSecretStore,
++    );
++  });
++});
++
++describe('handler registry', () => {
++  it('registers handlers, lists capabilities, refuses duplicates and bad names', () => {
++    const r = new HandlerRegistry();
++    r.register('print.pdf', async () => 1).register('ping', async () => 2);
++    expect(r.types()).toEqual(['ping', 'print.pdf']);
++    expect(r.get('ping')).toBeTypeOf('function');
++    expect(r.get('nope')).toBeUndefined();
++    expect(() => r.register('ping', async () => 3)).toThrow(/already/);
++    expect(() => r.register('Bad Name', async () => 3)).toThrow(/Invalid/);
++  });
++});
+diff --git a/agent/test/cli.test.ts b/agent/test/cli.test.ts
+new file mode 100644
+index 0000000..07b02c0
+--- /dev/null
++++ b/agent/test/cli.test.ts
+@@ -0,0 +1,162 @@
++import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { describe, expect, it } from 'vitest';
++import { cli, type CliContext } from '../src/cli';
++import { agentPaths } from '../src/config';
++import { PlainDevSecretStore } from '../src/secrets';
++import { readState } from '../src/update/state';
++import { UPDATE_EXIT_CODE } from '../src/version';
++import { generateSigningKeys, makeAppZip, makeManifest, signBytes } from '../scripts/release-lib';
++import { FakeCloud } from './helpers';
++
++function setup(config: Record<string, unknown> = {}) {
++  const home = mkdtempSync(join(tmpdir(), 'nkps-cli-'));
++  writeFileSync(
++    join(home, 'config.json'),
++    JSON.stringify({ supabaseUrl: 'https://x.supabase.co', supabaseAnonKey: 'anon-key-123', ...config }),
++  );
++  const lines: string[] = [];
++  const store = new PlainDevSecretStore(agentPaths(home).credential);
++  const ctx: CliContext = { home, version: '1.0.0', out: (l) => lines.push(l), store, handleSignals: false };
++  return { home, lines, store, ctx, say: () => lines.join('\n') };
++}
++const reply = (status: number, body: unknown) =>
++  (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
++
++describe('cli', () => {
++  it('prints the version and help, and refuses unknown commands', async () => {
++    const { ctx, say } = setup();
++    expect(await cli(['version'], ctx)).toBe(0);
++    expect(say()).toBe('1.0.0');
++    expect(await cli(['help'], ctx)).toBe(0);
++    expect(await cli(['dance'], ctx)).toBe(2);
++    expect(say()).toContain('Unknown command');
++  });
++
++  it('register: sends the code and saves the credential on success', async () => {
++    const { ctx, store, say } = setup();
++    let sent: { url: string; body: Record<string, unknown> } | undefined;
++    ctx.fetchFn = (async (url: string, init: RequestInit) => {
++      sent = { url, body: JSON.parse(String(init.body)) };
++      return new Response(
++        JSON.stringify({
++          agent_id: 'a-1',
++          branch_id: 'b-1',
++          name: 'Front office',
++          credential: 'C'.repeat(43),
++        }),
++        { status: 201 },
++      );
++    }) as unknown as typeof fetch;
++    expect(await cli(['register', '--code', 'ABCDE-FGH23'], ctx)).toBe(0);
++    expect(sent?.url).toBe('https://x.supabase.co/functions/v1/agent-register');
++    expect(sent?.body).toMatchObject({
++      pairing_code: 'ABCDE-FGH23',
++      version: '1.0.0',
++      capabilities: ['ping'],
++    });
++    expect(await store.load()).toMatchObject({
++      agentId: 'a-1',
++      name: 'Front office',
++      credential: 'C'.repeat(43),
++    });
++    expect(say()).toContain('Paired as “Front office”');
++    expect(say()).not.toContain('CCCCC'); // the credential is never printed
++  });
++
++  it('register: shows the portal’s message and saves nothing when the code is refused', async () => {
++    const { ctx, store, say } = setup();
++    ctx.fetchFn = reply(401, {
++      error: 'This pairing code is not valid or has expired. Ask IT Admin for a new one.',
++    });
++    expect(await cli(['register', '--code', 'ABCDE-FGH23'], ctx)).toBe(1);
++    expect(say()).toContain('has expired');
++    expect(await store.load()).toBeNull();
++  });
++
++  it('register: asks for the code, and explains a network problem', async () => {
++    const { ctx, say } = setup();
++    expect(await cli(['register'], ctx)).toBe(2);
++    ctx.fetchFn = (async () => {
++      throw new Error('getaddrinfo ENOTFOUND');
++    }) as unknown as typeof fetch;
++    expect(await cli(['register', '--code', 'ABCDE-FGH23'], ctx)).toBe(1);
++    expect(say()).toContain('Cannot reach the portal');
++  });
++
++  it('status: tells whether the computer is paired', async () => {
++    const { ctx, store, say } = setup();
++    expect(await cli(['status'], ctx)).toBe(1);
++    expect(say()).toContain('Paired:   no');
++    await store.save({
++      agentId: 'a',
++      branchId: 'b',
++      name: 'Staff room',
++      credential: 'x',
++      registeredAt: 'now',
++    });
++    expect(await cli(['status'], ctx)).toBe(0);
++    expect(say()).toContain('yes, as “Staff room”');
++  });
++
++  it('a missing or broken config.json gives a plain message, not a crash', async () => {
++    const { ctx, home, say } = setup();
++    writeFileSync(join(home, 'config.json'), '{nope');
++    expect(await cli(['status', 'x'], ctx)).toBeGreaterThanOrEqual(0);
++    expect(await cli(['run'], ctx)).toBe(1);
++    expect(say()).toContain('config.json is not valid JSON');
++  });
++
++  it('run: refuses to start when the computer has not been paired', async () => {
++    const { ctx, home } = setup();
++    expect(await cli(['run'], ctx)).toBe(2);
++    expect(readFileSync(join(home, 'logs/agent.log'), 'utf8')).toContain('not paired');
++  });
++
++  it('run: exits with the “restart me” code when a signed update was installed, and the new version is on trial', async () => {
++    const keys = generateSigningKeys();
++    const zip = makeAppZip({ 'agent.js': 'new bundle' });
++    const { name, json } = makeManifest('1.1.0', zip);
++    const manifest = new TextEncoder().encode(json);
++    const files: Record<string, Uint8Array | string> = {
++      'latest.json': manifest,
++      'latest.json.sig': signBytes(keys.privateKeyPem, manifest),
++      [name]: zip,
++    };
++    const { ctx, store, home } = setup({ releaseBaseUrl: 'https://rel.example.test/agent' });
++    mkdirSync(join(home, 'releases/1.0.0'), { recursive: true });
++    await store.save({
++      agentId: 'a',
++      branchId: 'b',
++      name: 'Front office',
++      credential: 'secret-credential-value-123',
++      registeredAt: 'now',
++    });
++    const cloud = new FakeCloud();
++    Object.assign(ctx, {
++      makeCloud: () => cloud,
++      updateKey: keys.publicKey,
++      updateFirstDelayMs: 30,
++      msPerSecond: 20,
++      fetchFn: (async (u: string) => {
++        const f = files[String(u).split('/').pop() as string];
++        return f ? new Response(f as BodyInit) : new Response('', { status: 404 });
++      }) as unknown as typeof fetch,
++    });
++    expect(await cli(['run'], ctx)).toBe(UPDATE_EXIT_CODE);
++    expect(readState(agentPaths(home).state)).toMatchObject({
++      current: '1.1.0',
++      previous: '1.0.0',
++      state: 'trial',
++    });
++    expect(readFileSync(join(home, 'logs/agent.log'), 'utf8')).not.toContain('secret-credential-value-123');
++  });
++
++  it('check-update says plainly when updates are switched off', async () => {
++    const { ctx, say } = setup();
++    ctx.updateKey = null;
++    expect(await cli(['check-update'], ctx)).toBe(1);
++    expect(say()).toContain('switched off');
++  });
++});
+diff --git a/agent/test/helpers.ts b/agent/test/helpers.ts
+new file mode 100644
+index 0000000..9399de2
+--- /dev/null
++++ b/agent/test/helpers.ts
+@@ -0,0 +1,96 @@
++import type { Cloud, Outcome, ReportExtra, RuntimeConfig } from '../src/cloud';
++import type { HeartbeatStatus } from '../src/heartbeat';
++import type { Job } from '../src/registry';
++
++export const job = (over: Partial<Job> = {}): Job => ({
++  id: crypto.randomUUID(),
++  branch_id: 'branch-1',
++  type: 'ping',
++  payload: {},
++  attempts: 1,
++  max_attempts: 3,
++  timeout_seconds: 30,
++  ...over,
++});
++
++export type Report = { jobId: string; outcome: Outcome; extra: ReportExtra };
++
++/** An in-memory stand-in for the portal. Failures can be switched on to test retries. */
++export class FakeCloud implements Cloud {
++  queue: Job[] = [];
++  reports: Report[] = [];
++  heartbeats: HeartbeatStatus[] = [];
++  claimCalls = 0;
++  configCalls = 0;
++  cancelRequested = new Set<string>();
++  /** Errors thrown by the next calls of each kind (consumed one at a time). */
++  failures: Record<'heartbeat' | 'getConfig' | 'claim' | 'report' | 'subscribe', unknown[]> = {
++    heartbeat: [],
++    getConfig: [],
++    claim: [],
++    report: [],
++    subscribe: [],
++  };
++  onChange: (() => void) | null = null;
++  subscribed = 0;
++  closed = false;
++  config: RuntimeConfig = {
++    agent_id: 'a1',
++    branch_id: 'b1',
++    name: 'Test',
++    heartbeat_seconds: 1,
++    poll_seconds: 1,
++    update_check_hours: 24,
++  };
++
++  private maybeFail(kind: keyof FakeCloud['failures']) {
++    const e = this.failures[kind].shift();
++    if (e) throw e;
++  }
++  async heartbeat(s: HeartbeatStatus) {
++    this.maybeFail('heartbeat');
++    this.heartbeats.push(s);
++  }
++  async getConfig() {
++    this.configCalls++;
++    this.maybeFail('getConfig');
++    return this.config;
++  }
++  async claim(types: string[]) {
++    this.claimCalls++;
++    this.maybeFail('claim');
++    const i = this.queue.findIndex((j) => types.includes(j.type));
++    return i >= 0 ? (this.queue.splice(i, 1)[0] as Job) : null;
++  }
++  async report(jobId: string, outcome: Outcome, extra: ReportExtra = {}) {
++    this.maybeFail('report');
++    this.reports.push({ jobId, outcome, extra });
++    return { status: outcome };
++  }
++  async jobState(jobId: string) {
++    return { status: 'running', cancel_requested: this.cancelRequested.has(jobId) };
++  }
++  async subscribe(onChange: () => void) {
++    this.maybeFail('subscribe');
++    this.onChange = onChange;
++    this.subscribed++;
++    return () => {
++      this.onChange = null;
++    };
++  }
++  async close() {
++    this.closed = true;
++  }
++  final(jobId: string) {
++    return this.reports.filter((r) => r.jobId === jobId && r.outcome !== 'running').at(-1);
++  }
++}
++
++export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
++export async function until(cond: () => boolean, ms = 3000, what = 'condition') {
++  const end = Date.now() + ms;
++  while (!cond()) {
++    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
++    await wait(10);
++  }
++}
+diff --git a/agent/test/no-listeners.test.ts b/agent/test/no-listeners.test.ts
+new file mode 100644
+index 0000000..88e124a
+--- /dev/null
++++ b/agent/test/no-listeners.test.ts
+@@ -0,0 +1,31 @@
++import { readdirSync, readFileSync, statSync } from 'node:fs';
++import { join } from 'node:path';
++import { describe, expect, it } from 'vitest';
++
++// The agent connects outward only (PLAN 8.2): no ports opened on the school network. This keeps it that way.
++const FORBIDDEN = [
++  /\.listen\s*\(/,
++  /createServer\s*\(/,
++  /from ['"]node:(net|dgram|http2|tls|http|https)['"]/,
++  /require\(['"](net|dgram|http|https)['"]\)/,
++  /WebSocketServer/,
++  /\bnew\s+Server\s*\(/,
++];
++
++function sources(dir: string): string[] {
++  return readdirSync(dir).flatMap((n) => {
++    const p = join(dir, n);
++    return statSync(p).isDirectory() ? sources(p) : p.endsWith('.ts') ? [p] : [];
++  });
++}
++
++describe('the agent opens no ports', () => {
++  it('has no server, listener or raw socket code in its own sources', () => {
++    const hits: string[] = [];
++    for (const file of sources(join(__dirname, '../src'))) {
++      const text = readFileSync(file, 'utf8');
++      for (const re of FORBIDDEN) if (re.test(text)) hits.push(`${file}: ${re}`);
++    }
++    expect(hits).toEqual([]);
++  });
++});
+diff --git a/agent/test/runner.test.ts b/agent/test/runner.test.ts
+new file mode 100644
+index 0000000..0c4fd03
+--- /dev/null
++++ b/agent/test/runner.test.ts
+@@ -0,0 +1,156 @@
++import { describe, expect, it } from 'vitest';
++import { PermanentError } from '../src/errors';
++import { silentLogger } from '../src/log';
++import { HandlerRegistry } from '../src/registry';
++import { JobRunner } from '../src/runner';
++import { FakeCloud, job, wait } from './helpers';
++
++function setup(
++  register: (r: HandlerRegistry) => void,
++  opts: Partial<ConstructorParameters<typeof JobRunner>[0]> = {},
++) {
++  const cloud = new FakeCloud();
++  const registry = new HandlerRegistry();
++  register(registry);
++  const runner = new JobRunner({
++    cloud,
++    registry,
++    log: silentLogger,
++    version: '1.0.0',
++    cancelPollMs: 20,
++    timeoutMarginMs: 0,
++    ...opts,
++  });
++  return { cloud, runner };
++}
++
++describe('JobRunner', () => {
++  it('reports running, then done with the result', async () => {
++    const { cloud, runner } = setup((r) => r.register('ping', async () => ({ pong: true })));
++    const j = job();
++    const res = await runner.run(j);
++    expect(res.outcome).toBe('done');
++    expect(cloud.reports.map((r) => r.outcome)).toEqual(['running', 'done']);
++    expect(cloud.final(j.id)?.extra.result).toEqual({ pong: true });
++    expect(runner.busy).toBe(false);
++  });
++
++  it('a handler that throws fails the job and asks for a retry', async () => {
++    const { cloud, runner } = setup((r) =>
++      r.register('ping', async () => {
++        throw new Error('printer is busy');
++      }),
++    );
++    const j = job();
++    const res = await runner.run(j);
++    expect(res).toMatchObject({ outcome: 'failed', retry: true, error: 'printer is busy' });
++    expect(cloud.final(j.id)?.extra).toMatchObject({ error: 'printer is busy', retry: true });
++  });
++
++  it('a PermanentError fails at once without retry', async () => {
++    const { cloud, runner } = setup((r) =>
++      r.register('ping', async () => {
++        throw new PermanentError('file is missing');
++      }),
++    );
++    const j = job();
++    expect((await runner.run(j)).retry).toBe(false);
++    expect(cloud.final(j.id)?.extra.retry).toBe(false);
++  });
++
++  it('an unknown job type is failed, not left hanging', async () => {
++    const { cloud, runner } = setup(() => undefined);
++    const j = job({ type: 'mystery' });
++    const res = await runner.run(j);
++    expect(res).toMatchObject({ outcome: 'failed', retry: false });
++    expect(cloud.final(j.id)?.extra.error).toContain('mystery');
++  });
++
++  it('stops a job at its time limit and asks for a retry', async () => {
++    let sawAbort = false;
++    const { cloud, runner } = setup(
++      (r) =>
++        r.register(
++          'ping',
++          (_p, ctx) =>
++            new Promise((_res, rej) =>
++              ctx.signal.addEventListener('abort', () => {
++                sawAbort = true;
++                rej(new Error('x'));
++              }),
++            ),
++        ),
++      { timeoutMarginMs: 0 },
++    );
++    const j = job({ timeout_seconds: 1 });
++    const t = Date.now();
++    const res = await runner.run(j);
++    expect(Date.now() - t).toBeLessThan(2500);
++    expect(sawAbort).toBe(true);
++    expect(res).toMatchObject({ outcome: 'failed', retry: true });
++    expect(cloud.final(j.id)?.extra.error).toContain('longer than 1 seconds');
++  });
++
++  it('stops a handler that ignores the abort signal, too', async () => {
++    const { runner } = setup((r) => r.register('ping', () => new Promise(() => undefined)));
++    const res = await runner.run(job({ timeout_seconds: 1 }));
++    expect(res.outcome).toBe('failed');
++  });
++
++  it('honours a cancel request from the portal', async () => {
++    const { cloud, runner } = setup((r) =>
++      r.register(
++        'ping',
++        (_p, ctx) =>
++          new Promise((_res, rej) => ctx.signal.addEventListener('abort', () => rej(new Error('x')))),
++      ),
++    );
++    const j = job({ timeout_seconds: 60 });
++    setTimeout(() => cloud.cancelRequested.add(j.id), 100);
++    const res = await runner.run(j);
++    expect(res.outcome).toBe('cancelled');
++    expect(cloud.final(j.id)?.outcome).toBe('cancelled');
++  });
++
++  it('shutdown aborts the job and asks for a retry', async () => {
++    const { runner } = setup((r) =>
++      r.register(
++        'ping',
++        (_p, ctx) =>
++          new Promise((_res, rej) => ctx.signal.addEventListener('abort', () => rej(new Error('x')))),
++      ),
++    );
++    const j = job({ timeout_seconds: 60 });
++    const p = runner.run(j);
++    await wait(30);
++    expect(runner.busy).toBe(true);
++    runner.abortCurrent('shutdown');
++    expect(await p).toMatchObject({ outcome: 'failed', retry: true });
++  });
++
++  it('refuses a result that is too large', async () => {
++    const { runner } = setup((r) => r.register('ping', async () => 'x'.repeat(5000)), {
++      maxResultBytes: 1000,
++    });
++    expect(await runner.run(job())).toMatchObject({ outcome: 'failed', retry: false });
++  });
++
++  it('retries reporting a few times when the network blips', async () => {
++    const { cloud, runner } = setup((r) => r.register('ping', async () => 'ok'));
++    cloud.failures.report.push(undefined, new Error('offline'), new Error('offline')); // running ok; done fails twice
++    const j = job();
++    await runner.run(j);
++    expect(cloud.final(j.id)?.outcome).toBe('done');
++  });
++
++  it('a quick job never asks the portal about cancellation', async () => {
++    let asked = 0;
++    const { cloud, runner } = setup((r) => r.register('ping', async () => 'ok'), { cancelPollMs: 500 });
++    cloud.jobState = async () => {
++      asked++;
++      return { status: 'running', cancel_requested: false };
++    };
++    await runner.run(job());
++    expect(asked).toBe(0);
++  });
++});
+diff --git a/agent/test/update.test.ts b/agent/test/update.test.ts
+new file mode 100644
+index 0000000..0f7b314
+--- /dev/null
++++ b/agent/test/update.test.ts
+@@ -0,0 +1,350 @@
++import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { zipSync } from 'fflate';
++import { describe, expect, it } from 'vitest';
++import { agentPaths } from '../src/config';
++import { silentLogger } from '../src/log';
++import { publicKeyFromBase64, readManifest, UpdateRejected, verifySignature } from '../src/update/manifest';
++import { compareVersions, isVersion, parseVersion } from '../src/update/semver';
++import {
++  beginStart,
++  markHealthy,
++  MAX_TRIAL_STARTS,
++  newestRelease,
++  pruneReleases,
++  readState,
++  stageRelease,
++  writeState,
++  type ReleaseState,
++} from '../src/update/state';
++import { checkForUpdate } from '../src/update/updater';
++import { safeExtract } from '../src/update/zip';
++import { generateSigningKeys, makeAppZip, makeManifest, signBytes } from '../scripts/release-lib';
++
++const tmp = () => mkdtempSync(join(tmpdir(), 'nkps-upd-'));
++const keys = generateSigningKeys();
++const otherKeys = generateSigningKeys();
++const text = (s: string) => new TextEncoder().encode(s);
++
++describe('versions', () => {
++  it('compares numerically, not as text', () => {
++    expect(compareVersions('1.10.0', '1.9.9')).toBeGreaterThan(0);
++    expect(compareVersions('2.0.0', '10.0.0')).toBeLessThan(0);
++    expect(compareVersions('1.2.3', '1.2.3')).toBe(0);
++    expect(compareVersions('junk', '0.0.1')).toBeLessThan(0);
++  });
++  it('accepts plain x.y.z only', () => {
++    expect(parseVersion('1.2.3')).toEqual([1, 2, 3]);
++    for (const bad of ['1.2', '1.2.3-beta', 'v1.2.3', '1.2.3.4', '', '../1.0.0'])
++      expect(isVersion(bad)).toBe(false);
++  });
++});
++
++describe('release signature', () => {
++  const body = text(makeManifest('1.1.0', makeAppZip({ 'agent.js': 'x' })).json);
++  const key = publicKeyFromBase64(keys.publicKey);
++  it('accepts a signature from the release key', () => {
++    expect(verifySignature(body, signBytes(keys.privateKeyPem, body), key)).toBe(true);
++  });
++  it('rejects another key, changed bytes, and rubbish', () => {
++    expect(verifySignature(body, signBytes(otherKeys.privateKeyPem, body), key)).toBe(false);
++    const sig = signBytes(keys.privateKeyPem, body);
++    expect(verifySignature(text(new TextDecoder().decode(body).replace('1.1.0', '9.9.9')), sig, key)).toBe(
++      false,
++    );
++    expect(verifySignature(body, 'not base64!', key)).toBe(false);
++    expect(verifySignature(body, '', key)).toBe(false);
++  });
++  it('rejects a malformed public key', () => {
++    expect(() => publicKeyFromBase64('AAAA')).toThrow(UpdateRejected);
++  });
++  it('checks the signature before it believes anything in the manifest', () => {
++    const forged = text(
++      JSON.stringify({
++        format: 1,
++        version: '9.9.9',
++        released_at: 'x',
++        package: { name: 'a.zip', sha256: 'a'.repeat(64), size: 1 },
++      }),
++    );
++    expect(() => readManifest(forged, signBytes(otherKeys.privateKeyPem, forged), key)).toThrow(/signature/);
++  });
++  it.each([
++    ['a package path with a folder', { package: { name: '../evil.zip' } }],
++    ['a package that is not a zip', { package: { name: 'evil.exe' } }],
++    ['a bad version', { version: '1.0' }],
++    ['a bad hash', { package: { sha256: 'xyz' } }],
++    ['a zero size', { package: { size: 0 } }],
++    ['another format number', { format: 2 }],
++  ])('rejects a signed manifest with %s', (_n, patch) => {
++    const m = JSON.parse(new TextDecoder().decode(body));
++    const bad = text(
++      JSON.stringify({
++        ...m,
++        ...patch,
++        package: { ...m.package, ...(patch as { package?: object }).package },
++      }),
++    );
++    expect(() => readManifest(bad, signBytes(keys.privateKeyPem, bad), key)).toThrow(UpdateRejected);
++  });
++});
++
++describe('safe unpacking', () => {
++  it('unpacks files into the folder', () => {
++    const dest = tmp();
++    safeExtract(zipSync({ 'agent.js': text('a'), 'lib/x.js': text('b') }), dest);
++    expect(readFileSync(join(dest, 'lib/x.js'), 'utf8')).toBe('b');
++  });
++  it.each([
++    ['going up a folder', '../outside.txt'],
++    ['going up from inside', 'a/../../outside.txt'],
++    ['an absolute path', '/etc/outside.txt'],
++    ['a Windows drive path', 'C:/Windows/outside.txt'],
++    ['backslashes', 'a\\..\\..\\outside.txt'],
++    ['an empty name part', 'a//b.txt'],
++  ])('refuses a package with %s and writes nothing outside', (_n, name) => {
++    const base = tmp();
++    const dest = join(base, 'dest');
++    mkdirSync(dest);
++    expect(() => safeExtract(zipSync({ 'ok.txt': text('1'), [name]: text('x') }), dest)).toThrow(
++      UpdateRejected,
++    );
++    expect(existsSync(join(base, 'outside.txt'))).toBe(false);
++  });
++  it('refuses too many files, too large contents, and rubbish', () => {
++    const dest = tmp();
++    const many = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`f${i}.txt`, text('x')]));
++    expect(() =>
++      safeExtract(zipSync(many), dest, { maxEntries: 5, maxTotalBytes: 1e6, maxFileBytes: 1e6 }),
++    ).toThrow(/too many/);
++    expect(() =>
++      safeExtract(zipSync({ 'big.bin': new Uint8Array(5000) }), dest, {
++        maxEntries: 5,
++        maxTotalBytes: 1000,
++        maxFileBytes: 1e6,
++      }),
++    ).toThrow(/too large/);
++    expect(() => safeExtract(text('this is not a zip file'), dest)).toThrow(/could not be opened/);
++  });
++});
++
++describe('release state and rollback', () => {
++  const ok: ReleaseState = { current: '1.0.0', previous: null, state: 'ok', starts: 0, bad: [] };
++  it('a healthy install starts as it is', () => {
++    expect(beginStart(ok)).toEqual({ state: ok, rolledBackFrom: null });
++  });
++  it('a new version is on trial; it is confirmed once it reports to the portal', () => {
++    const staged = stageRelease(ok, '1.1.0');
++    expect(staged).toEqual({ current: '1.1.0', previous: '1.0.0', state: 'trial', starts: 0, bad: [] });
++    expect(beginStart(staged).state.starts).toBe(1);
++    expect(markHealthy(beginStart(staged).state)).toMatchObject({
++      state: 'ok',
++      starts: 0,
++      current: '1.1.0',
++      previous: '1.0.0',
++    });
++  });
++  it('a version that keeps failing is rolled back after the allowed starts, and never tried again', () => {
++    let s = stageRelease(ok, '1.1.0');
++    for (let i = 1; i <= MAX_TRIAL_STARTS; i++) {
++      const r = beginStart(s);
++      expect(r.rolledBackFrom).toBeNull();
++      expect(r.state.current).toBe('1.1.0');
++      s = r.state;
++    }
++    const r = beginStart(s);
++    expect(r.rolledBackFrom).toBe('1.1.0');
++    expect(r.state).toEqual({ current: '1.0.0', previous: null, state: 'ok', starts: 0, bad: ['1.1.0'] });
++  });
++  it('with nothing to go back to, the trial just carries on', () => {
++    const r = beginStart({ ...ok, state: 'trial', starts: 9 });
++    expect(r.rolledBackFrom).toBeNull();
++  });
++  it('is saved atomically and a damaged file counts as no state', () => {
++    const f = join(tmp(), 'state.json');
++    writeState(f, stageRelease(ok, '1.2.0'));
++    expect(readState(f)).toMatchObject({ current: '1.2.0', state: 'trial' });
++    expect(readdirSync(join(f, '..')).filter((n) => n.endsWith('.tmp'))).toEqual([]);
++    writeFileSync(f, '{broken');
++    expect(readState(f)).toBeNull();
++    writeFileSync(f, JSON.stringify({ current: '../../etc' }));
++    expect(readState(f)).toBeNull();
++  });
++  it('keeps only the running and the previous release on disk', () => {
++    const dir = tmp();
++    for (const v of ['1.0.0', '1.1.0', '1.2.0', '1.3.0']) {
++      mkdirSync(join(dir, v));
++      writeFileSync(join(dir, v, 'agent.js'), '');
++    }
++    pruneReleases(dir, { current: '1.3.0', previous: '1.2.0', state: 'trial', starts: 0, bad: [] });
++    expect(readdirSync(dir).sort()).toEqual(['1.2.0', '1.3.0']);
++    expect(newestRelease(dir)).toBe('1.3.0');
++    expect(newestRelease(join(dir, 'missing'))).toBeNull();
++  });
++});
++
++// ---- the whole update check, against a pretend web server -------------------------------------------------------
++const BASE = 'https://releases.example.test/agent';
++type Files = Record<string, Uint8Array | string>;
++function server(files: Files): typeof fetch {
++  return (async (input: RequestInfo | URL) => {
++    const name = String(input).replace(`${BASE}/`, '');
++    const f = files[name];
++    if (f === undefined) return new Response('not found', { status: 404 });
++    const body = typeof f === 'string' ? f : f;
++    return new Response(body as BodyInit, { status: 200 });
++  }) as typeof fetch;
++}
++function release(version: string, agentJs = 'console.log("hi")', signWith = keys.privateKeyPem) {
++  const zip = makeAppZip({ 'agent.js': agentJs, 'package.json': '{"type":"commonjs"}' });
++  const { name, json } = makeManifest(version, zip);
++  const bytes = text(json);
++  return {
++    files: { 'latest.json': bytes, 'latest.json.sig': signBytes(signWith, bytes), [name]: zip } as Files,
++    zip,
++    name,
++  };
++}
++function setup(current = '1.0.0', state?: ReleaseState) {
++  const home = tmp();
++  const paths = agentPaths(home);
++  mkdirSync(join(paths.releases, current), { recursive: true });
++  writeFileSync(join(paths.releases, current, 'agent.js'), 'old');
++  if (state) writeState(paths.state, state);
++  return { paths };
++}
++const run = (paths: ReturnType<typeof agentPaths>, files: Files, current = '1.0.0', key = keys.publicKey) =>
++  checkForUpdate({
++    baseUrl: BASE,
++    publicKey: publicKeyFromBase64(key),
++    currentVersion: current,
++    paths,
++    log: silentLogger,
++    fetchFn: server(files),
++  });
++
++describe('checking for an update', () => {
++  it('installs a newer signed release next to the old one, on trial', async () => {
++    const { paths } = setup();
++    const r = release('1.1.0', 'console.log("new")');
++    expect(await run(paths, r.files)).toEqual({ status: 'staged', version: '1.1.0' });
++    expect(readFileSync(join(paths.releases, '1.1.0/agent.js'), 'utf8')).toBe('console.log("new")');
++    expect(readFileSync(join(paths.releases, '1.0.0/agent.js'), 'utf8')).toBe('old'); // kept for rollback
++    expect(readState(paths.state)).toEqual({
++      current: '1.1.0',
++      previous: '1.0.0',
++      state: 'trial',
++      starts: 0,
++      bad: [],
++    });
++    expect(readdirSync(paths.releases).filter((n) => n.startsWith('.staging'))).toEqual([]);
++  });
++  it('does nothing when already up to date', async () => {
++    const { paths } = setup('1.1.0');
++    expect((await run(paths, release('1.1.0').files, '1.1.0')).status).toBe('up-to-date');
++    expect(readState(paths.state)).toBeNull();
++  });
++  it('ignores an older signed release (so an old manifest cannot be replayed to downgrade)', async () => {
++    const { paths } = setup('1.2.0');
++    expect((await run(paths, release('1.1.0').files, '1.2.0')).status).toBe('up-to-date');
++    expect(existsSync(join(paths.releases, '1.1.0'))).toBe(false);
++  });
++  it('refuses a release signed with a different key', async () => {
++    const { paths } = setup();
++    const r = await run(paths, release('1.1.0', 'evil', otherKeys.privateKeyPem).files);
++    expect(r).toMatchObject({ status: 'rejected' });
++    expect(r.reason).toMatch(/signature/);
++    expect(existsSync(join(paths.releases, '1.1.0'))).toBe(false);
++    expect(readState(paths.state)).toBeNull();
++  });
++  it('refuses a package that was swapped after signing', async () => {
++    const { paths } = setup();
++    const good = release('1.1.0');
++    const evil = release('1.1.0', 'console.log("EVIL")');
++    const files = { ...good.files, [good.name]: evil.zip }; // good manifest + signature, evil package
++    const r = await run(paths, files);
++    expect(r).toMatchObject({ status: 'rejected' });
++    expect(r.reason).toMatch(/does not match the signed release/);
++    expect(existsSync(join(paths.releases, '1.1.0'))).toBe(false);
++  });
++  it('refuses a manifest that was edited after signing', async () => {
++    const { paths } = setup();
++    const r = release('1.1.0');
++    const edited = new TextDecoder().decode(r.files['latest.json'] as Uint8Array).replace('1.1.0', '1.9.0');
++    expect((await run(paths, { ...r.files, 'latest.json': edited })).status).toBe('rejected');
++  });
++  it('refuses a signed package that tries to write outside its folder', async () => {
++    const { paths } = setup();
++    const zip = zipSync({ 'agent.js': text('x'), '../../escaped.txt': text('x') });
++    const { name, json } = makeManifest('1.1.0', zip);
++    const bytes = text(json);
++    const r = await run(paths, {
++      'latest.json': bytes,
++      'latest.json.sig': signBytes(keys.privateKeyPem, bytes),
++      [name]: zip,
++    });
++    expect(r.status).toBe('rejected');
++    expect(existsSync(join(paths.home, '..', 'escaped.txt'))).toBe(false);
++    expect(readdirSync(paths.releases)).toEqual(['1.0.0']); // nothing half-installed left behind
++  });
++  it('refuses a package without agent.js', async () => {
++    const { paths } = setup();
++    const zip = makeAppZip({ 'readme.txt': 'hello' });
++    const { name, json } = makeManifest('1.1.0', zip);
++    const bytes = text(json);
++    const r = await run(paths, {
++      'latest.json': bytes,
++      'latest.json.sig': signBytes(keys.privateKeyPem, bytes),
++      [name]: zip,
++    });
++    expect(r).toMatchObject({ status: 'rejected', reason: expect.stringContaining('agent.js') });
++    expect(readdirSync(paths.releases)).toEqual(['1.0.0']);
++  });
++  it('refuses a package larger than allowed', async () => {
++    const { paths } = setup();
++    const r = release('1.1.0');
++    const res = await checkForUpdate({
++      baseUrl: BASE,
++      publicKey: publicKeyFromBase64(keys.publicKey),
++      currentVersion: '1.0.0',
++      paths,
++      log: silentLogger,
++      fetchFn: server(r.files),
++      maxPackageBytes: 10,
++    });
++    expect(res.status).toBe('rejected');
++  });
++  it('skips a version that already failed to start here', async () => {
++    const { paths } = setup('1.0.0', {
++      current: '1.0.0',
++      previous: null,
++      state: 'ok',
++      starts: 0,
++      bad: ['1.1.0'],
++    });
++    expect((await run(paths, release('1.1.0').files)).status).toBe('skipped');
++  });
++  it('waits while a new version is still on trial', async () => {
++    const { paths } = setup('1.1.0', {
++      current: '1.1.0',
++      previous: '1.0.0',
++      state: 'trial',
++      starts: 1,
++      bad: [],
++    });
++    expect((await run(paths, release('1.2.0').files, '1.1.0')).status).toBe('skipped');
++  });
++  it('reports a network problem as an error to retry later, not as a bad update', async () => {
++    const { paths } = setup();
++    await expect(run(paths, {})).rejects.toThrow(/Update check failed/);
++    expect(readState(paths.state)).toBeNull();
++  });
++  it('a later release removes releases older than the previous one', async () => {
++    const { paths } = setup();
++    await run(paths, release('1.1.0').files);
++    writeState(paths.state, markHealthy(readState(paths.state) as ReleaseState));
++    await run(paths, release('1.2.0').files, '1.1.0');
++    expect(readdirSync(paths.releases).sort()).toEqual(['1.1.0', '1.2.0']);
++  });
++});
+-- 
+2.43.0
+

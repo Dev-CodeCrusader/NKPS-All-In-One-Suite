@@ -1,0 +1,888 @@
+From 604ed7208846a72140f7e04f2e4bd7183907e0b9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 05:02:31 +0000
+Subject: [PATCH 08/13] feat(M1): Local agents admin screen, API, helpers and
+ tests
+
+---
+ apps/web/src/integration/agents.itest.ts      | 160 +++++++
+ apps/web/src/modules/core/agentsView.test.ts  |  84 ++++
+ apps/web/src/modules/core/agentsView.ts       |  78 ++++
+ apps/web/src/modules/core/api.ts              |  37 ++
+ apps/web/src/modules/core/index.ts            |   4 +
+ .../web/src/modules/core/pages/AgentsPage.tsx | 435 ++++++++++++++++++
+ 6 files changed, 798 insertions(+)
+ create mode 100644 apps/web/src/integration/agents.itest.ts
+ create mode 100644 apps/web/src/modules/core/agentsView.test.ts
+ create mode 100644 apps/web/src/modules/core/agentsView.ts
+ create mode 100644 apps/web/src/modules/core/pages/AgentsPage.tsx
+
+diff --git a/apps/web/src/integration/agents.itest.ts b/apps/web/src/integration/agents.itest.ts
+new file mode 100644
+index 0000000..eccded3
+--- /dev/null
++++ b/apps/web/src/integration/agents.itest.ts
+@@ -0,0 +1,160 @@
++// The Local agents screen's REAL data code (api.ts) through supabase-js against REAL PostgREST + PostgreSQL (RLS on).
++// Run with scripts/db/integration.sh
++import { execFileSync } from 'node:child_process';
++import { randomUUID } from 'node:crypto';
++import { createClient, type SupabaseClient } from '@supabase/supabase-js';
++import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
++import { isValidPairingCode } from '@nkps/shared';
++import { jwtFor, mintJwt, startGateway, type UserName } from '../../../../scripts/integration/harness';
++
++const state = vi.hoisted(() => ({ client: null as unknown as SupabaseClient }));
++vi.mock('../lib/supabase', () => ({
++  core: () => state.client.schema('core'),
++  supabase: new Proxy({}, { get: (_t, k) => (state.client as never)[k] }),
++}));
++
++import * as api from '../modules/core/api';
++import { friendlyError } from '../lib/errors';
++import { agentState } from '@nkps/shared';
++
++let gateway: Awaited<ReturnType<typeof startGateway>>;
++const DB = process.env.DATABASE_URL as string;
++const psql = (sql: string) =>
++  execFileSync('psql', [DB, '-tAq', '-v', 'ON_ERROR_STOP=1', '-c', sql], { encoding: 'utf8' }).trim();
++const as = (user: UserName) => {
++  state.client = createClient(gateway.url, 'anon-placeholder', {
++    accessToken: async () => jwtFor(user),
++    auth: { persistSession: false, autoRefreshToken: false },
++  });
++};
++const b1 = () => psql(`select id from core.branches where code = 'B1'`);
++const b2 = () => psql(`select id from core.branches where code = 'B2'`);
++const uniq = (n: string) => `${n} ${randomUUID().slice(0, 4)}`;
++
++/** What the agent-register function does after IT Admin hands out a code. */
++async function activate(code: string) {
++  const svc = createClient(gateway.url, 'anon-placeholder', {
++    accessToken: async () => mintJwt('00000000-0000-4000-8000-0000000000ff', { role: 'service_role' }),
++    auth: { persistSession: false, autoRefreshToken: false },
++  }).schema('core');
++  const r = await svc.rpc('agent_redeem_pairing', { p_code: code });
++  const userId = randomUUID();
++  psql(`insert into auth.users (id, email) values ('${userId}', 'agent-${r.data.agent_id}@agents.nkps.in')`);
++  await svc.rpc('agent_complete_registration', {
++    p_agent_id: r.data.agent_id,
++    p_auth_user_id: userId,
++    p_hostname: 'FRONT-PC',
++    p_version: '1.0.0',
++    p_capabilities: ['ping'],
++  });
++  return r.data.agent_id as string;
++}
++
++beforeAll(async () => {
++  gateway = await startGateway();
++});
++afterAll(async () => {
++  await gateway.close();
++});
++
++describe('Local agents screen: data layer', () => {
++  it('IT Admin adds an agent and gets a one-time pairing code', async () => {
++    as('admin');
++    const name = uniq('Front office');
++    const made = await api.createAgent(await b1(), name);
++    expect(isValidPairingCode(made.pairing_code)).toBe(true);
++    expect(new Date(made.expires_at).getTime()).toBeGreaterThan(Date.now());
++    const row = (await api.listAgents()).find((a) => a.id === made.agent_id)!;
++    expect(row).toMatchObject({ name, status: 'pending', version: null });
++    expect(agentState(row)).toBe('waiting');
++    expect(row.pairing_expires_at).not.toBeNull();
++    expect(JSON.stringify(row)).not.toContain(made.pairing_code);
++  });
++
++  it('a new code replaces the old one (only the newest works)', async () => {
++    as('admin');
++    const made = await api.createAgent(await b1(), uniq('Staff room'));
++    const again = await api.newPairingCode(made.agent_id);
++    expect(again.pairing_code).not.toBe(made.pairing_code);
++    expect(
++      psql(
++        `select count(*) from core.agent_pairing_codes where agent_id = '${made.agent_id}' and used_at is null and deleted_at is null`,
++      ),
++    ).toBe('1');
++  });
++
++  it('shows plain messages for a duplicate name and for pinging an agent that is not paired', async () => {
++    as('admin');
++    const name = uniq('Library');
++    const made = await api.createAgent(await b1(), name);
++    await expect(api.createAgent(await b1(), name)).rejects.toSatisfy(
++      (e) => friendlyError(e) === 'That already exists.',
++    );
++    await expect(api.sendPing(made.agent_id)).rejects.toSatisfy(
++      (e) => friendlyError(e) === 'Only a paired agent can be pinged.',
++    );
++  });
++
++  it('a paired agent shows Online; ping, jobs list and cancel work', async () => {
++    as('admin');
++    const made = await api.createAgent(await b1(), uniq('Office PC'));
++    const id = await activate(made.pairing_code);
++    const row = (await api.listAgents()).find((a) => a.id === id)!;
++    expect(agentState(row)).toBe('online');
++    expect(row).toMatchObject({ version: '1.0.0', hostname: 'FRONT-PC', capabilities: ['ping'] });
++
++    const jobId = await api.sendPing(id);
++    expect((await api.getAgentJob(jobId))?.status).toBe('queued');
++    const jobs = await api.listAgentJobs(id);
++    expect(jobs.map((j) => j.id)).toContain(jobId);
++    expect(await api.cancelAgentJob(jobId)).toBe('cancelled');
++    expect((await api.getAgentJob(jobId))?.status).toBe('cancelled');
++    await expect(api.cancelAgentJob(jobId)).rejects.toSatisfy(
++      (e) => friendlyError(e) === 'This job has already finished.',
++    );
++  });
++
++  it('revoking shows the agent as Revoked and cancels the work meant for it', async () => {
++    as('admin');
++    const made = await api.createAgent(await b1(), uniq('Old PC'));
++    const id = await activate(made.pairing_code);
++    const jobId = await api.sendPing(id);
++    await api.revokeAgent(id);
++    const row = (await api.listAgents()).find((a) => a.id === id)!;
++    expect(agentState(row)).toBe('revoked');
++    expect((await api.getAgentJob(jobId))?.status).toBe('cancelled');
++    await expect(api.sendPing(id)).rejects.toBeTruthy();
++  });
++
++  it('staff without the permission see nothing and are told they are not allowed', async () => {
++    as('admin');
++    const made = await api.createAgent(await b1(), uniq('Hidden PC'));
++    await activate(made.pairing_code);
++    for (const who of ['teacherA', 'teacherB', 'both', 'visitor'] as const) {
++      as(who);
++      expect(await api.listAgents(), who).toEqual([]);
++      await expect(api.createAgent(await b1(), uniq('Nope'))).rejects.toSatisfy(
++        (e) => friendlyError(e) === 'You’re not allowed to do that.',
++      );
++    }
++  });
++
++  it('a per-branch grant of the view permission shows that branch’s agents only, and does not allow changes', async () => {
++    as('admin');
++    const one = await api.createAgent(await b1(), uniq('Branch one PC'));
++    const two = await api.createAgent(await b2(), uniq('Branch two PC'));
++    const staff = psql(`select id from core.staff where email = 'both@test.nkps'`);
++    const perm = psql(`select id from core.permissions where key = 'core.agents.view'`);
++    psql(
++      `insert into core.user_permissions (staff_id, permission_id, branch_id, reason) values ('${staff}', '${perm}', '${await b1()}', 'test')`,
++    );
++    as('both'); // a teacher in both branches, now allowed to view agents in branch 1 only
++    const ids = (await api.listAgents()).map((a) => a.id);
++    expect(ids).toContain(one.agent_id);
++    expect(ids).not.toContain(two.agent_id);
++    await expect(api.revokeAgent(one.agent_id)).rejects.toSatisfy(
++      (e) => friendlyError(e) === 'You’re not allowed to do that.',
++    );
++    await expect(api.newPairingCode(one.agent_id)).rejects.toBeTruthy();
++  });
++});
+diff --git a/apps/web/src/modules/core/agentsView.test.ts b/apps/web/src/modules/core/agentsView.test.ts
+new file mode 100644
+index 0000000..2e8ea49
+--- /dev/null
++++ b/apps/web/src/modules/core/agentsView.test.ts
+@@ -0,0 +1,84 @@
++import { describe, expect, it } from 'vitest';
++import type { AgentJob } from '@nkps/shared';
++import {
++  canCancelJob,
++  jobSummary,
++  jobTypeLabel,
++  minutesLeft,
++  pingOutcome,
++  secondsBetween,
++} from './agentsView';
++
++const job = (over: Partial<AgentJob> = {}): AgentJob => ({
++  id: 'j1',
++  branch_id: 'b',
++  type: 'ping',
++  payload: {},
++  status: 'queued',
++  target_agent_id: null,
++  agent_id: null,
++  attempts: 0,
++  max_attempts: 3,
++  timeout_seconds: 30,
++  run_after: '2026-12-09T10:00:00Z',
++  cancel_requested: false,
++  result: null,
++  error: null,
++  claimed_at: null,
++  started_at: null,
++  finished_at: null,
++  created_at: '2026-12-09T10:00:00.000Z',
++  ...over,
++});
++
++describe('agents screen helpers', () => {
++  it('counts whole minutes left on a pairing code, never below zero', () => {
++    const now = new Date('2026-12-09T10:00:00Z').getTime();
++    expect(minutesLeft('2026-12-09T10:15:00Z', now)).toBe(15);
++    expect(minutesLeft('2026-12-09T10:00:30Z', now)).toBe(1);
++    expect(minutesLeft('2026-12-09T09:59:00Z', now)).toBe(0);
++    expect(minutesLeft(null, now)).toBe(0);
++  });
++  it('times a reply to one decimal', () => {
++    expect(secondsBetween('2026-12-09T10:00:00.000Z', '2026-12-09T10:00:01.234Z')).toBe('1.2 s');
++    expect(secondsBetween('2026-12-09T10:00:05Z', '2026-12-09T10:00:00Z')).toBe('0.0 s');
++  });
++  it('summarises each kind of job in a plain line', () => {
++    expect(jobSummary(job({ status: 'done', finished_at: '2026-12-09T10:00:00.800Z' }))).toBe(
++      'Replied in 0.8 s',
++    );
++    expect(jobSummary(job({ type: 'print.pdf', status: 'done', finished_at: '2026-12-09T10:00:01Z' }))).toBe(
++      'Finished',
++    );
++    expect(jobSummary(job({ status: 'failed', error: 'Printer is offline' }))).toBe('Printer is offline');
++    expect(jobSummary(job({ status: 'cancelled' }))).toBe('Cancelled');
++    expect(jobSummary(job({ status: 'running', cancel_requested: true }))).toBe('Stopping…');
++    expect(jobSummary(job({ status: 'queued', attempts: 1 }))).toBe('Will try again (try 2 of 3)');
++    expect(jobSummary(job())).toBe('');
++  });
++  it('lets IT Admin cancel only jobs that are not finished', () => {
++    for (const s of ['queued', 'claimed', 'running'] as const) expect(canCancelJob({ status: s })).toBe(true);
++    for (const s of ['done', 'failed', 'cancelled'] as const) expect(canCancelJob({ status: s })).toBe(false);
++  });
++  it('tells IT Admin what a ping showed', () => {
++    const done = job({
++      status: 'done',
++      finished_at: '2026-12-09T10:00:01.200Z',
++      result: { agent_version: '1.0.0' },
++    });
++    expect(pingOutcome(done, 'Front office')).toEqual({
++      tone: 'success',
++      text: 'Front office replied in 1.2 s, version 1.0.0.',
++    });
++    expect(pingOutcome(job({ status: 'failed', error: 'boom' }), 'Front office').tone).toBe('error');
++    expect(pingOutcome(job({ status: 'cancelled' }), 'Front office').tone).toBe('warning');
++    const silent = pingOutcome(job({ status: 'queued' }), 'Front office');
++    expect(silent.tone).toBe('warning');
++    expect(silent.text).toContain('No reply');
++    expect(pingOutcome(null, 'X').tone).toBe('warning');
++  });
++  it('uses a friendly name for known job types and the raw type for the rest', () => {
++    expect(jobTypeLabel('ping')).toBe('Test ping');
++    expect(jobTypeLabel('print.pdf')).toBe('print.pdf');
++  });
++});
+diff --git a/apps/web/src/modules/core/agentsView.ts b/apps/web/src/modules/core/agentsView.ts
+new file mode 100644
+index 0000000..df61c78
+--- /dev/null
++++ b/apps/web/src/modules/core/agentsView.ts
+@@ -0,0 +1,78 @@
++// Small pure helpers for the Local agents screen (kept apart from the page so they are easy to test).
++import { isFinalJobStatus, type AgentJob, type AgentJobStatus, type AgentState } from '@nkps/shared';
++
++export const STATE_TONE: Record<AgentState, 'green' | 'amber' | 'blue' | 'red'> = {
++  online: 'green',
++  offline: 'amber',
++  waiting: 'blue',
++  revoked: 'red',
++};
++
++export const JOB_STATUS_LABEL: Record<AgentJobStatus, string> = {
++  queued: 'Waiting',
++  claimed: 'Picked up',
++  running: 'Running',
++  done: 'Done',
++  failed: 'Failed',
++  cancelled: 'Cancelled',
++};
++export const JOB_STATUS_TONE: Record<AgentJobStatus, 'slate' | 'green' | 'amber' | 'red' | 'blue'> = {
++  queued: 'slate',
++  claimed: 'blue',
++  running: 'blue',
++  done: 'green',
++  failed: 'red',
++  cancelled: 'amber',
++};
++
++export const JOB_TYPE_LABEL: Record<string, string> = { ping: 'Test ping' };
++export const jobTypeLabel = (type: string) => JOB_TYPE_LABEL[type] ?? type;
++
++/** Whole minutes (rounded up) until a pairing code stops working; 0 once it has. */
++export function minutesLeft(expiresIso: string | null, now = Date.now()): number {
++  if (!expiresIso) return 0;
++  return Math.max(0, Math.ceil((new Date(expiresIso).getTime() - now) / 60_000));
++}
++
++/** Seconds from sending a job to its reply, one decimal ("1.2 s"). */
++export function secondsBetween(fromIso: string, toIso: string): string {
++  return `${Math.max(0, (new Date(toIso).getTime() - new Date(fromIso).getTime()) / 1000).toFixed(1)} s`;
++}
++
++/** One plain line about what happened to a job. */
++export function jobSummary(j: AgentJob): string {
++  if (j.status === 'done') {
++    if (j.type === 'ping' && j.finished_at)
++      return `Replied in ${secondsBetween(j.created_at, j.finished_at)}`;
++    return 'Finished';
++  }
++  if (j.status === 'failed') return j.error ?? 'Failed';
++  if (j.status === 'cancelled') return j.error ?? 'Cancelled';
++  if (j.cancel_requested) return 'Stopping…';
++  if (j.status === 'queued' && j.attempts > 0)
++    return `Will try again (try ${j.attempts + 1} of ${j.max_attempts})`;
++  return '';
++}
++
++export const canCancelJob = (j: Pick<AgentJob, 'status'>) => !isFinalJobStatus(j.status);
++
++export type PingOutcome = { tone: 'success' | 'warning' | 'error'; text: string };
++
++/** What to tell IT Admin after a ping: the reply, or why there is none yet. */
++export function pingOutcome(job: AgentJob | null, agentName: string): PingOutcome {
++  if (job?.status === 'done' && job.finished_at) {
++    const v = typeof job.result?.agent_version === 'string' ? `, version ${job.result.agent_version}` : '';
++    return {
++      tone: 'success',
++      text: `${agentName} replied in ${secondsBetween(job.created_at, job.finished_at)}${v}.`,
++    };
++  }
++  if (job?.status === 'failed')
++    return { tone: 'error', text: `${agentName} could not answer: ${job.error ?? 'unknown reason'}` };
++  if (job?.status === 'cancelled')
++    return { tone: 'warning', text: `The ping to ${agentName} was cancelled.` };
++  return {
++    tone: 'warning',
++    text: `No reply from ${agentName} yet. It may be switched off or without internet. The ping is dropped after 30 seconds.`,
++  };
++}
+diff --git a/apps/web/src/modules/core/api.ts b/apps/web/src/modules/core/api.ts
+index a4068bb..ee956dd 100644
+--- a/apps/web/src/modules/core/api.ts
++++ b/apps/web/src/modules/core/api.ts
+@@ -1,10 +1,13 @@
+ import { FunctionsHttpError } from '@supabase/supabase-js';
+ import type {
++  AgentJob,
++  AgentOverview,
+   Assignment,
+   AuditRow,
+   Branch,
+   BranchModule,
+   ModuleRow,
++  NewAgent,
+   Permission,
+   Role,
+   RolePermission,
+@@ -201,3 +204,37 @@ export async function sendTestNotification(): Promise<void> {
+   const { error } = await core().rpc('send_test_notification');
+   if (error) throw error;
+ }
++
++// ---- Local Agents (M1) ------------------------------------------------------------------------------------------
++export const listAgents = () =>
++  must<AgentOverview[]>(core().from('agent_overview').select('*').order('name'));
++
++export const listAgentJobs = (agentId: string, limit = 15) =>
++  must<AgentJob[]>(
++    core()
++      .from('agent_jobs')
++      .select('*')
++      .or(`agent_id.eq.${agentId},target_agent_id.eq.${agentId}`)
++      .order('created_at', { ascending: false })
++      .limit(limit),
++  );
++
++async function rpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
++  const { data, error } = await core().rpc(name, args);
++  if (error) throw error;
++  return data as T;
++}
++
++/** The pairing code in the answer is shown once and is never stored in clear. */
++export const createAgent = (branchId: string, name: string) =>
++  rpc<NewAgent>('create_agent', { p_branch_id: branchId, p_name: name });
++export const newPairingCode = (agentId: string) => rpc<NewAgent>('new_pairing_code', { p_agent_id: agentId });
++export const revokeAgent = (agentId: string) => rpc<null>('revoke_agent', { p_agent_id: agentId });
++export const sendPing = (agentId: string) => rpc<string>('send_agent_ping', { p_agent_id: agentId });
++export const cancelAgentJob = (jobId: string) => rpc<string>('cancel_agent_job', { p_job_id: jobId });
++
++export async function getAgentJob(jobId: string): Promise<AgentJob | null> {
++  const { data, error } = await core().from('agent_jobs').select('*').eq('id', jobId).maybeSingle();
++  if (error) throw error;
++  return (data as AgentJob | null) ?? null;
++}
+diff --git a/apps/web/src/modules/core/index.ts b/apps/web/src/modules/core/index.ts
+index 0ec90fb..f0e319f 100644
+--- a/apps/web/src/modules/core/index.ts
++++ b/apps/web/src/modules/core/index.ts
+@@ -21,6 +21,7 @@ const core: ModuleDef = {
+     { path: 'admin/settings', element: page(() => import('./pages/SettingsPage'), 'SettingsPage') },
+     { path: 'admin/audit', element: page(() => import('./pages/AuditPage'), 'AuditPage') },
+     { path: 'admin/storage', element: page(() => import('./pages/StoragePage'), 'StoragePage') },
++    { path: 'admin/agents', element: page(() => import('./pages/AgentsPage'), 'AgentsPage') },
+   ],
+   menu: [
+     { label: 'Home', to: '/' },
+@@ -42,6 +43,7 @@ const core: ModuleDef = {
+     { label: 'Settings', to: '/admin/settings', permission: 'core.settings.manage', group: 'Administration' },
+     { label: 'Audit log', to: '/admin/audit', permission: 'core.audit.view', group: 'Administration' },
+     { label: 'Storage', to: '/admin/storage', permission: 'core.storage.view', group: 'Administration' },
++    { label: 'Local agents', to: '/admin/agents', permission: 'core.agents.view', group: 'Administration' },
+   ],
+   permissions: [
+     'core.branches.view',
+@@ -57,6 +59,8 @@ const core: ModuleDef = {
+     'core.files.read',
+     'core.files.upload',
+     'core.files.manage',
++    'core.agents.view',
++    'core.agents.manage',
+   ],
+ };
+ 
+diff --git a/apps/web/src/modules/core/pages/AgentsPage.tsx b/apps/web/src/modules/core/pages/AgentsPage.tsx
+new file mode 100644
+index 0000000..a8688c3
+--- /dev/null
++++ b/apps/web/src/modules/core/pages/AgentsPage.tsx
+@@ -0,0 +1,435 @@
++import { useState, type FormEvent } from 'react';
++import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
++import {
++  agentState,
++  AGENT_STATE_LABEL,
++  formatBytes,
++  formatPairingCode,
++  isFinalJobStatus,
++  type AgentOverview,
++  type NewAgent,
++} from '@nkps/shared';
++import { RequirePermission } from '../../../access/RequirePermission';
++import { useAccess } from '../../../access/AccessProvider';
++import { useBranch } from '../../../branch/BranchProvider';
++import { friendlyError } from '../../../lib/errors';
++import { formatDateTime } from '../../../lib/format';
++import { timeAgo } from '../../../shell/NotificationBell';
++import {
++  Badge,
++  Button,
++  DataState,
++  Field,
++  Modal,
++  Notice,
++  PageHeader,
++  ResponsiveTable,
++  inputCls,
++} from '../../../ui';
++import {
++  cancelAgentJob,
++  createAgent,
++  getAgentJob,
++  listAgentJobs,
++  listAgents,
++  newPairingCode,
++  revokeAgent,
++  sendPing,
++} from '../api';
++import {
++  canCancelJob,
++  JOB_STATUS_LABEL,
++  JOB_STATUS_TONE,
++  jobSummary,
++  jobTypeLabel,
++  minutesLeft,
++  pingOutcome,
++  STATE_TONE,
++  type PingOutcome,
++} from '../agentsView';
++
++const REFRESH_MS = 15_000;
++const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
++
++/** The one-time pairing code, with the steps to use it. Shown right after creating an agent or asking for a new code. */
++function PairingCode({
++  agentName,
++  code,
++  onClose,
++}: {
++  agentName: string;
++  code: NewAgent;
++  onClose: () => void;
++}) {
++  const [copied, setCopied] = useState(false);
++  const shown = formatPairingCode(code.pairing_code);
++  const mins = minutesLeft(code.expires_at);
++  async function copy() {
++    try {
++      await navigator.clipboard.writeText(shown);
++      setCopied(true);
++    } catch {
++      setCopied(false); // the code is on screen; typing it works too
++    }
++  }
++  return (
++    <Modal title={`Pair ${agentName}`} onClose={onClose}>
++      <div className="space-y-4">
++        <p>
++          Enter this code on the branch computer. It works <strong>once</strong>, for about {mins} minute
++          {mins === 1 ? '' : 's'}, and is not shown again.
++        </p>
++        <p
++          className="select-all rounded-lg bg-slate-100 px-4 py-4 text-center font-mono text-3xl font-bold tracking-widest"
++          aria-label={`Pairing code ${shown.split('').join(' ')}`}
++        >
++          {shown}
++        </p>
++        <ol className="list-decimal space-y-1 pl-5 text-slate-700">
++          <li>On the branch computer, run the NKPS Agent installer as an administrator.</li>
++          <li>When it asks for the pairing code, type the code above.</li>
++          <li>This page will show the agent as Online within a minute or two.</li>
++        </ol>
++        <div className="flex justify-end gap-2">
++          <Button variant="secondary" onClick={() => void copy()}>
++            {copied ? 'Copied' : 'Copy code'}
++          </Button>
++          <Button onClick={onClose}>Done</Button>
++        </div>
++      </div>
++    </Modal>
++  );
++}
++
++function AddAgent({
++  onClose,
++  onCreated,
++}: {
++  onClose: () => void;
++  onCreated: (name: string, code: NewAgent) => void;
++}) {
++  const { branches } = useBranch();
++  const { can } = useAccess();
++  const allowed = branches.filter((b) => can('core.agents.manage', b.id));
++  const { activeBranchId } = useBranch();
++  const [branchId, setBranchId] = useState(
++    allowed.find((b) => b.id === activeBranchId)?.id ?? allowed[0]?.id ?? '',
++  );
++  const [name, setName] = useState('');
++  const [error, setError] = useState<string | null>(null);
++  const qc = useQueryClient();
++  const create = useMutation({
++    mutationFn: () => createAgent(branchId, name.trim()),
++    onSuccess: async (code) => {
++      await qc.invalidateQueries({ queryKey: ['agents'] });
++      onCreated(name.trim(), code);
++    },
++    onError: (e) => setError(friendlyError(e)),
++  });
++  function submit(e: FormEvent) {
++    e.preventDefault();
++    if (!branchId) return setError('Choose a branch.');
++    if (!name.trim()) return setError('Enter a name, for example “Front office”.');
++    setError(null);
++    create.mutate();
++  }
++  return (
++    <Modal title="Add a local agent" onClose={onClose}>
++      <form onSubmit={submit} className="space-y-3">
++        {error && <Notice kind="error">{error}</Notice>}
++        <Field label="Branch" hint="The computer the agent runs on must be in this branch’s office.">
++          <select className={inputCls} value={branchId} onChange={(e) => setBranchId(e.target.value)}>
++            {allowed.map((b) => (
++              <option key={b.id} value={b.id}>
++                {b.name}
++              </option>
++            ))}
++          </select>
++        </Field>
++        <Field label="Name" hint="Helps you tell agents apart, for example “Front office PC”.">
++          <input
++            className={inputCls}
++            value={name}
++            maxLength={80}
++            onChange={(e) => setName(e.target.value)}
++            required
++          />
++        </Field>
++        <div className="flex justify-end gap-2 pt-2">
++          <Button variant="secondary" onClick={onClose}>
++            Cancel
++          </Button>
++          <Button type="submit" loading={create.isPending}>
++            Get pairing code
++          </Button>
++        </div>
++      </form>
++    </Modal>
++  );
++}
++
++function JobsModal({
++  agent,
++  canManage,
++  onClose,
++}: {
++  agent: AgentOverview;
++  canManage: boolean;
++  onClose: () => void;
++}) {
++  const qc = useQueryClient();
++  const q = useQuery({
++    queryKey: ['agent-jobs', agent.id],
++    queryFn: () => listAgentJobs(agent.id),
++    refetchInterval: 4000,
++  });
++  const [error, setError] = useState<string | null>(null);
++  const cancel = useMutation({
++    mutationFn: cancelAgentJob,
++    onSuccess: () => qc.invalidateQueries({ queryKey: ['agent-jobs', agent.id] }),
++    onError: (e) => setError(friendlyError(e)),
++  });
++  return (
++    <Modal title={`Recent jobs: ${agent.name}`} onClose={onClose} wide>
++      {error && <Notice kind="error">{error}</Notice>}
++      <DataState
++        isLoading={q.isLoading}
++        error={q.error}
++        isEmpty={q.data?.length === 0}
++        emptyText="No jobs yet. Send a test ping to see one here."
++        onRetry={() => void q.refetch()}
++      >
++        <ResponsiveTable
++          rows={q.data ?? []}
++          rowKey={(j) => j.id}
++          columns={[
++            {
++              header: 'Job',
++              mobile: 'title',
++              cell: (j) => <span className="font-semibold">{jobTypeLabel(j.type)}</span>,
++            },
++            {
++              header: 'Status',
++              cell: (j) => <Badge tone={JOB_STATUS_TONE[j.status]}>{JOB_STATUS_LABEL[j.status]}</Badge>,
++            },
++            { header: 'Sent', cell: (j) => formatDateTime(j.created_at) },
++            {
++              header: 'What happened',
++              cell: (j) => jobSummary(j) || <span className="text-slate-400">–</span>,
++            },
++          ]}
++          actions={
++            canManage
++              ? (j) =>
++                  canCancelJob(j) && !j.cancel_requested ? (
++                    <Button
++                      variant="secondary"
++                      loading={cancel.isPending}
++                      onClick={() => cancel.mutate(j.id)}
++                    >
++                      Cancel
++                    </Button>
++                  ) : null
++              : undefined
++          }
++        />
++      </DataState>
++    </Modal>
++  );
++}
++
++export function AgentsPage() {
++  const { can } = useAccess();
++  const { branches } = useBranch();
++  const qc = useQueryClient();
++  const q = useQuery({ queryKey: ['agents'], queryFn: listAgents, refetchInterval: REFRESH_MS });
++  const [adding, setAdding] = useState(false);
++  const [code, setCode] = useState<{ name: string; code: NewAgent } | null>(null);
++  const [jobsFor, setJobsFor] = useState<AgentOverview | null>(null);
++  const [revoking, setRevoking] = useState<AgentOverview | null>(null);
++  const [pinging, setPinging] = useState<string | null>(null);
++  const [outcome, setOutcome] = useState<PingOutcome | null>(null);
++  const [error, setError] = useState<string | null>(null);
++
++  const branchName = (id: string) => branches.find((b) => b.id === id)?.name ?? '';
++  const canManageAny = branches.some((b) => can('core.agents.manage', b.id));
++  const refresh = () => qc.invalidateQueries({ queryKey: ['agents'] });
++
++  async function ping(a: AgentOverview) {
++    setError(null);
++    setOutcome(null);
++    setPinging(a.id);
++    try {
++      const jobId = await sendPing(a.id);
++      let job = null;
++      for (let i = 0; i < 20; i++) {
++        await sleep(i < 4 ? 500 : 1000);
++        job = await getAgentJob(jobId);
++        if (job && isFinalJobStatus(job.status)) break;
++      }
++      setOutcome(pingOutcome(job, a.name));
++    } catch (e) {
++      setError(friendlyError(e));
++    } finally {
++      setPinging(null);
++      void refresh();
++    }
++  }
++
++  const fresh = useMutation({
++    mutationFn: (a: AgentOverview) => newPairingCode(a.id).then((c) => ({ name: a.name, code: c })),
++    onSuccess: (c) => {
++      setCode(c);
++      void refresh();
++    },
++    onError: (e) => setError(friendlyError(e)),
++  });
++  const revoke = useMutation({
++    mutationFn: (a: AgentOverview) => revokeAgent(a.id),
++    onSuccess: async () => {
++      setRevoking(null);
++      await refresh();
++    },
++    onError: (e) => {
++      setRevoking(null);
++      setError(friendlyError(e));
++    },
++  });
++
++  return (
++    <RequirePermission permission="core.agents.view">
++      <PageHeader
++        title="Local agents"
++        subtitle="A small program on each branch’s office computer. It connects out to this portal, so nothing on the school network needs opening, and it does jobs such as printing."
++        actions={canManageAny && <Button onClick={() => setAdding(true)}>Add agent</Button>}
++      />
++      {error && <Notice kind="error">{error}</Notice>}
++      {outcome && <Notice kind={outcome.tone}>{outcome.text}</Notice>}
++      <DataState
++        isLoading={q.isLoading}
++        error={q.error}
++        isEmpty={q.data?.length === 0}
++        emptyText="No agents yet. Add one to connect a branch computer."
++        onRetry={() => void q.refetch()}
++      >
++        <ResponsiveTable
++          rows={q.data ?? []}
++          rowKey={(a) => a.id}
++          columns={[
++            {
++              header: 'Agent',
++              mobile: 'title',
++              cell: (a) => (
++                <span>
++                  <span className="font-semibold">{a.name}</span>
++                  <span className="block text-sm text-slate-500">{branchName(a.branch_id)}</span>
++                </span>
++              ),
++            },
++            {
++              header: 'Status',
++              cell: (a) => {
++                const s = agentState(a);
++                return (
++                  <span>
++                    <Badge tone={STATE_TONE[s]}>{AGENT_STATE_LABEL[s]}</Badge>
++                    {s === 'waiting' && (
++                      <span className="block text-sm text-slate-500">
++                        {a.pairing_expires_at
++                          ? `Code works for ${minutesLeft(a.pairing_expires_at)} more min`
++                          : 'Code expired'}
++                      </span>
++                    )}
++                  </span>
++                );
++              },
++            },
++            { header: 'Version', cell: (a) => a.version ?? <span className="text-slate-400">–</span> },
++            {
++              header: 'Last seen',
++              cell: (a) =>
++                a.last_heartbeat_at ? (
++                  <span title={formatDateTime(a.last_heartbeat_at)}>{timeAgo(a.last_heartbeat_at)}</span>
++                ) : (
++                  <span className="text-slate-400">Never</span>
++                ),
++            },
++            { header: 'Computer', cell: (a) => a.hostname ?? <span className="text-slate-400">–</span> },
++            {
++              header: 'Free disk',
++              cell: (a) =>
++                a.free_disk_bytes === null ? (
++                  <span className="text-slate-400">–</span>
++                ) : (
++                  formatBytes(a.free_disk_bytes)
++                ),
++            },
++          ]}
++          actions={(a) => {
++            const manage = can('core.agents.manage', a.branch_id);
++            return (
++              <div className="flex flex-wrap justify-end gap-2">
++                {a.status === 'active' && manage && (
++                  <Button variant="secondary" loading={pinging === a.id} onClick={() => void ping(a)}>
++                    Send ping
++                  </Button>
++                )}
++                {a.status === 'pending' ? null : (
++                  <Button variant="secondary" onClick={() => setJobsFor(a)}>
++                    Jobs
++                  </Button>
++                )}
++                {a.status === 'pending' && manage && (
++                  <Button variant="secondary" loading={fresh.isPending} onClick={() => fresh.mutate(a)}>
++                    New code
++                  </Button>
++                )}
++                {a.status !== 'revoked' && manage && (
++                  <Button variant="danger" onClick={() => setRevoking(a)}>
++                    Revoke
++                  </Button>
++                )}
++              </div>
++            );
++          }}
++        />
++      </DataState>
++
++      {adding && (
++        <AddAgent
++          onClose={() => setAdding(false)}
++          onCreated={(name, c) => {
++            setAdding(false);
++            setCode({ name, code: c });
++          }}
++        />
++      )}
++      {code && <PairingCode agentName={code.name} code={code.code} onClose={() => setCode(null)} />}
++      {jobsFor && (
++        <JobsModal
++          agent={jobsFor}
++          canManage={can('core.agents.manage', jobsFor.branch_id)}
++          onClose={() => setJobsFor(null)}
++        />
++      )}
++      {revoking && (
++        <Modal title={`Revoke ${revoking.name}?`} onClose={() => setRevoking(null)}>
++          <div className="space-y-4">
++            <p>
++              The agent stops working straight away and cannot be paired again. Jobs waiting only for it are
++              cancelled. To replace it, add a new agent.
++            </p>
++            <div className="flex justify-end gap-2">
++              <Button variant="secondary" onClick={() => setRevoking(null)}>
++                Keep it
++              </Button>
++              <Button variant="danger" loading={revoke.isPending} onClick={() => revoke.mutate(revoking)}>
++                Revoke agent
++              </Button>
++            </div>
++          </div>
++        </Modal>
++      )}
++    </RequirePermission>
++  );
++}
+-- 
+2.43.0
+

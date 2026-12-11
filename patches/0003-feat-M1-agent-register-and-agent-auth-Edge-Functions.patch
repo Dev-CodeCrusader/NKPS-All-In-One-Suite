@@ -1,0 +1,868 @@
+From 44ee07a370cb774234742433a3939bf8ef45e4e1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 20:18:37 +0000
+Subject: [PATCH 03/13] feat(M1): agent-register and agent-auth Edge Functions,
+ shared agent types
+
+---
+ packages/shared/src/agents.ts                 |  92 ++++++++++++++++
+ packages/shared/src/index.ts                  |   1 +
+ packages/shared/src/permissions.ts            |   4 +-
+ packages/shared/src/shared.test.ts            |  59 ++++++++--
+ pnpm-lock.yaml                                |   4 +
+ pnpm-workspace.yaml                           |   2 +
+ supabase/config.toml                          |   7 ++
+ supabase/functions/_shared/agent-logic.ts     |  46 ++++++++
+ supabase/functions/agent-auth/handler.test.ts |  91 ++++++++++++++++
+ supabase/functions/agent-auth/handler.ts      |  61 +++++++++++
+ supabase/functions/agent-auth/index.ts        |  54 +++++++++
+ supabase/functions/agent-auth/package.json    |  10 ++
+ supabase/functions/agent-auth/tsconfig.json   |   5 +
+ .../functions/agent-register/handler.test.ts  | 103 ++++++++++++++++++
+ supabase/functions/agent-register/handler.ts  |  69 ++++++++++++
+ supabase/functions/agent-register/index.ts    |  59 ++++++++++
+ .../functions/agent-register/package.json     |  10 ++
+ .../functions/agent-register/tsconfig.json    |   5 +
+ 18 files changed, 674 insertions(+), 8 deletions(-)
+ create mode 100644 packages/shared/src/agents.ts
+ create mode 100644 supabase/functions/_shared/agent-logic.ts
+ create mode 100644 supabase/functions/agent-auth/handler.test.ts
+ create mode 100644 supabase/functions/agent-auth/handler.ts
+ create mode 100644 supabase/functions/agent-auth/index.ts
+ create mode 100644 supabase/functions/agent-auth/package.json
+ create mode 100644 supabase/functions/agent-auth/tsconfig.json
+ create mode 100644 supabase/functions/agent-register/handler.test.ts
+ create mode 100644 supabase/functions/agent-register/handler.ts
+ create mode 100644 supabase/functions/agent-register/index.ts
+ create mode 100644 supabase/functions/agent-register/package.json
+ create mode 100644 supabase/functions/agent-register/tsconfig.json
+
+diff --git a/packages/shared/src/agents.ts b/packages/shared/src/agents.ts
+new file mode 100644
+index 0000000..60b7d1d
+--- /dev/null
++++ b/packages/shared/src/agents.ts
+@@ -0,0 +1,92 @@
++/** Local Agent shapes and small rules shared by the web app, the agent and the Edge Functions. Keep in step with migration 0008. */
++import type { Uuid } from './types';
++
++export const AGENT_JOB_STATUSES = ['queued', 'claimed', 'running', 'done', 'failed', 'cancelled'] as const;
++export type AgentJobStatus = (typeof AGENT_JOB_STATUSES)[number];
++
++/** A job in one of these states will not change any more. */
++export const FINAL_JOB_STATUSES: readonly AgentJobStatus[] = ['done', 'failed', 'cancelled'];
++export const isFinalJobStatus = (s: AgentJobStatus) => FINAL_JOB_STATUSES.includes(s);
++
++export const AGENT_STATUSES = ['pending', 'active', 'revoked'] as const;
++export type AgentStatus = (typeof AGENT_STATUSES)[number];
++
++/** The job type every agent understands. Later milestones register more (print.pdf, whatsapp.send, ...). */
++export const PING_JOB_TYPE = 'ping';
++export const JOB_TYPE_PATTERN = /^[a-z][a-z0-9_.]{1,60}$/;
++
++/** One row of core.agent_overview. */
++export type AgentOverview = {
++  id: Uuid;
++  branch_id: Uuid;
++  name: string;
++  status: AgentStatus;
++  paired_at: string | null;
++  revoked_at: string | null;
++  created_at: string;
++  hostname: string | null;
++  version: string | null;
++  capabilities: string[] | null;
++  free_disk_bytes: number | null;
++  last_heartbeat_at: string | null;
++  online: boolean | null;
++  pairing_expires_at: string | null;
++};
++
++export type AgentJob = {
++  id: Uuid;
++  branch_id: Uuid;
++  type: string;
++  payload: Record<string, unknown>;
++  status: AgentJobStatus;
++  target_agent_id: Uuid | null;
++  agent_id: Uuid | null;
++  attempts: number;
++  max_attempts: number;
++  timeout_seconds: number;
++  run_after: string;
++  cancel_requested: boolean;
++  result: Record<string, unknown> | null;
++  error: string | null;
++  claimed_at: string | null;
++  started_at: string | null;
++  finished_at: string | null;
++  created_at: string;
++};
++
++export type NewAgent = { agent_id: Uuid; pairing_code: string; expires_at: string };
++
++/** What the portal shows for an agent. */
++export type AgentState = 'waiting' | 'online' | 'offline' | 'revoked';
++export function agentState(a: Pick<AgentOverview, 'status' | 'online'>): AgentState {
++  if (a.status === 'revoked') return 'revoked';
++  if (a.status === 'pending') return 'waiting';
++  return a.online ? 'online' : 'offline';
++}
++export const AGENT_STATE_LABEL: Record<AgentState, string> = {
++  waiting: 'Waiting to pair',
++  online: 'Online',
++  offline: 'Offline',
++  revoked: 'Revoked',
++};
++
++/** 32 letters and digits without 0, O, 1 and I, so a code read aloud or copied by hand is hard to get wrong. */
++export const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
++export const PAIRING_CODE_LENGTH = 10;
++
++/** Upper-case, drop spaces and dashes. The database does the same before it compares. */
++export function normalizePairingCode(input: string): string {
++  return input.toUpperCase().replace(/[^A-Z0-9]/g, '');
++}
++export function isValidPairingCode(input: string): boolean {
++  const c = normalizePairingCode(input);
++  return c.length === PAIRING_CODE_LENGTH && [...c].every((ch) => PAIRING_ALPHABET.includes(ch));
++}
++/** XXXXX-XXXXX */
++export function formatPairingCode(input: string): string {
++  const c = normalizePairingCode(input);
++  return c.length > 5 ? `${c.slice(0, 5)}-${c.slice(5)}` : c;
++}
++
++/** The stand-in login the agent-register function creates for every agent. No mail is ever sent to it. */
++export const agentLoginEmail = (agentId: Uuid) => `agent-${agentId}@agents.nkps.in`;
+diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
+index 18abee9..33a9f1a 100644
+--- a/packages/shared/src/index.ts
++++ b/packages/shared/src/index.ts
+@@ -4,3 +4,4 @@ export * from './permissions';
+ export * from './files';
+ export * from './types';
+ export * from './access';
++export * from './agents';
+diff --git a/packages/shared/src/permissions.ts b/packages/shared/src/permissions.ts
+index c69de60..97274d3 100644
+--- a/packages/shared/src/permissions.ts
++++ b/packages/shared/src/permissions.ts
+@@ -1,5 +1,5 @@
+ /**
+- * Permission keys, mirrored from the seed in supabase/migrations/0006_seed_reference_data.sql.
++ * Permission keys, mirrored from the permission seeds in supabase/migrations (0006, 0008, ...).
+  * A test fails if this list and the SQL seed drift apart. Later milestones add keys here AND in a migration.
+  * Pattern: <module>.<resource>.<action>   (print.manage is the one two-part key, named in the Plan, section 4.3)
+  */
+@@ -17,6 +17,8 @@ export const PERMISSION_KEYS = [
+   'core.files.read',
+   'core.files.upload',
+   'core.files.manage',
++  'core.agents.view',
++  'core.agents.manage',
+   'attendance.own.view',
+   'attendance.own.checkin',
+   'attendance.branch.view',
+diff --git a/packages/shared/src/shared.test.ts b/packages/shared/src/shared.test.ts
+index 45af86b..e922321 100644
+--- a/packages/shared/src/shared.test.ts
++++ b/packages/shared/src/shared.test.ts
+@@ -1,4 +1,4 @@
+-import { readFileSync } from 'node:fs';
++import { readdirSync, readFileSync } from 'node:fs';
+ import { resolve } from 'node:path';
+ import { describe, expect, it } from 'vitest';
+ import {
+@@ -22,13 +22,21 @@ const seed = readFileSync(
+ 
+ describe('shared stays in step with the SQL seed', () => {
+   it('has exactly the permission keys the database seeds', () => {
+-    const block = seed.slice(
+-      seed.indexOf('insert into core.permissions'),
+-      seed.indexOf('-- Role -> permission bundles'),
+-    );
+-    const sqlKeys = [...block.matchAll(/^\s+\('([a-z_.]+)',\s+'[a-z]+',/gm)].map((m) => m[1]).sort();
++    // Every migration may add keys with `insert into core.permissions ... on conflict`.
++    const dir = resolve(__dirname, '../../../supabase/migrations');
++    const sqlKeys: string[] = [];
++    for (const file of readdirSync(dir)
++      .filter((f) => f.endsWith('.sql'))
++      .sort()) {
++      const sql = readFileSync(resolve(dir, file), 'utf8');
++      for (const block of sql.split('insert into core.permissions').slice(1)) {
++        const body = block.slice(0, block.indexOf('on conflict'));
++        sqlKeys.push(...[...body.matchAll(/^\s+\('([a-z_.]+)',\s+'[a-z]+',/gm)].map((m) => m[1] as string));
++      }
++    }
+     expect(sqlKeys.length).toBeGreaterThan(50);
+-    expect([...PERMISSION_KEYS].sort()).toEqual(sqlKeys);
++    expect(new Set(sqlKeys).size).toBe(sqlKeys.length); // no key seeded twice
++    expect([...PERMISSION_KEYS].sort()).toEqual([...sqlKeys].sort());
+   });
+   it('has exactly the roles and modules the database seeds', () => {
+     const roles = [
+@@ -110,3 +118,40 @@ describe('file helpers', () => {
+     expect(formatBytes(10 * 1024 ** 3)).toBe('10.0 GB');
+   });
+ });
++
++import {
++  agentState,
++  agentLoginEmail,
++  formatPairingCode,
++  isValidPairingCode,
++  isFinalJobStatus,
++  normalizePairingCode,
++  PAIRING_ALPHABET,
++} from './index';
++
++describe('agents', () => {
++  it('works out what the portal shows for each agent', () => {
++    expect(agentState({ status: 'pending', online: false })).toBe('waiting');
++    expect(agentState({ status: 'active', online: true })).toBe('online');
++    expect(agentState({ status: 'active', online: false })).toBe('offline');
++    expect(agentState({ status: 'active', online: null })).toBe('offline');
++    expect(agentState({ status: 'revoked', online: true })).toBe('revoked');
++  });
++  it('reads pairing codes the way the database does', () => {
++    expect(normalizePairingCode(' abcde-fgh23 ')).toBe('ABCDEFGH23');
++    expect(formatPairingCode('abcdefgh23')).toBe('ABCDE-FGH23');
++    expect(isValidPairingCode('ABCDE-FGH23')).toBe(true);
++    expect(isValidPairingCode('abcdefgh23')).toBe(true);
++    expect(isValidPairingCode('ABCDE-FGH2')).toBe(false); // too short
++    expect(isValidPairingCode('ABCDE-FGH2O')).toBe(false); // O is not in the alphabet
++    expect(PAIRING_ALPHABET).toHaveLength(32);
++    for (const bad of ['0', 'O', '1', 'I']) expect(PAIRING_ALPHABET).not.toContain(bad);
++  });
++  it('knows which job states are final', () => {
++    expect(['done', 'failed', 'cancelled'].every((s) => isFinalJobStatus(s as never))).toBe(true);
++    expect(['queued', 'claimed', 'running'].some((s) => isFinalJobStatus(s as never))).toBe(false);
++  });
++  it('builds the agent login address from its id', () => {
++    expect(agentLoginEmail('abc')).toBe('agent-abc@agents.nkps.in');
++  });
++});
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 091db37..cbc421c 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -129,6 +129,10 @@ importers:
+ 
+   supabase/functions/admin-create-user: {}
+ 
++  supabase/functions/agent-auth: {}
++
++  supabase/functions/agent-register: {}
++
+   workers/files:
+     dependencies:
+       aws4fetch:
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index 19566fd..23ee108 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -4,4 +4,6 @@ packages:
+   - 'workers/*'
+   - 'services/*'
+   - 'supabase/functions/admin-create-user'
++  - 'supabase/functions/agent-register'
++  - 'supabase/functions/agent-auth'
+   - 'scripts'
+diff --git a/supabase/config.toml b/supabase/config.toml
+index 6d53f36..07db99e 100644
+--- a/supabase/config.toml
++++ b/supabase/config.toml
+@@ -23,3 +23,10 @@ enable_confirmations = false
+ 
+ [functions.admin-create-user]
+ verify_jwt = true
++
++# Agents have no signed-in user yet when they call these two: the pairing code / agent credential is the proof.
++[functions.agent-register]
++verify_jwt = false
++
++[functions.agent-auth]
++verify_jwt = false
+diff --git a/supabase/functions/_shared/agent-logic.ts b/supabase/functions/_shared/agent-logic.ts
+new file mode 100644
+index 0000000..9abe05f
+--- /dev/null
++++ b/supabase/functions/_shared/agent-logic.ts
+@@ -0,0 +1,46 @@
++// Pure helpers shared by the agent-register and agent-auth Edge Functions (no Deno or network APIs, so Vitest can test them).
++
++const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++export const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
++
++// Must match core.gen_pairing_code() in migration 0008 and PAIRING_ALPHABET in @nkps/shared.
++const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
++export function normalizePairingCode(v: string): string {
++  return v.toUpperCase().replace(/[^A-Z0-9]/g, '');
++}
++export function isValidPairingCode(v: unknown): v is string {
++  if (typeof v !== 'string' || v.length > 40) return false;
++  const c = normalizePairingCode(v);
++  return c.length === 10 && [...c].every((ch) => PAIRING_ALPHABET.includes(ch));
++}
++
++/** The login address used for an agent. It never receives mail. Same rule as agentLoginEmail() in @nkps/shared. */
++export const agentLoginEmail = (agentId: string) => `agent-${agentId}@agents.nkps.in`;
++
++export type RandomBytes = (length: number) => Uint8Array;
++const defaultRandom: RandomBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
++
++/** The long-lived agent credential: 256 random bits as base64url (43 characters). It is shown to the agent once. */
++export function generateCredential(random: RandomBytes = defaultRandom): string {
++  const bytes = random(32);
++  if (bytes.length !== 32) throw new Error('Expected 32 random bytes.');
++  let bin = '';
++  for (const b of bytes) bin += String.fromCharCode(b);
++  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
++}
++
++export type Reply = { status: number; body: Record<string, unknown> };
++export const reply = (status: number, body: Record<string, unknown>): Reply => ({ status, body });
++
++/** Text fields from the agent are only ever stored, never trusted: trimmed and cut to a safe length. */
++export function cleanText(v: unknown, max: number): string | undefined {
++  if (typeof v !== 'string') return undefined;
++  const t = v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
++  return t ? t.slice(0, max) : undefined;
++}
++export function cleanCapabilities(v: unknown): string[] {
++  if (!Array.isArray(v)) return [];
++  return v
++    .filter((x): x is string => typeof x === 'string' && /^[a-z][a-z0-9_.]{1,60}$/.test(x))
++    .slice(0, 50);
++}
+diff --git a/supabase/functions/agent-auth/handler.test.ts b/supabase/functions/agent-auth/handler.test.ts
+new file mode 100644
+index 0000000..81fdf95
+--- /dev/null
++++ b/supabase/functions/agent-auth/handler.test.ts
+@@ -0,0 +1,91 @@
++import { describe, expect, it, vi } from 'vitest';
++import { handleAuth, NOT_REGISTERED, REVOKED, type AuthDeps } from './handler.ts';
++
++const ID = 'aaaaaaaa-1111-4111-8111-111111111111';
++const CRED = 'x'.repeat(43);
++const SESSION = { access_token: 'jwt.token.value', expires_in: 3600, expires_at: 1_800_000_000 };
++
++function deps(over: Partial<AuthDeps> = {}) {
++  const calls = {
++    lookup: vi.fn(async () => ({ status: 'active' as const, branch_id: 'branch-1', auth_user_id: 'user-1' })),
++    signIn: vi.fn(async () => SESSION),
++    dropOtherSessions: vi.fn(async () => undefined),
++    banLogin: vi.fn(async () => undefined),
++  };
++  return { ...calls, ...over, calls } as unknown as AuthDeps & { calls: typeof calls };
++}
++
++describe('agent-auth', () => {
++  it.each([
++    ['text', 'x'],
++    ['no id', { credential: CRED }],
++    ['bad id', { agent_id: 'abc', credential: CRED }],
++    ['no credential', { agent_id: ID }],
++    ['short credential', { agent_id: ID, credential: 'abc' }],
++  ])('refuses %s', async (_n, body) => {
++    const d = deps();
++    expect((await handleAuth(body, d)).status).toBe(400);
++    expect(d.calls.lookup).not.toHaveBeenCalled();
++  });
++
++  it('signs a registered agent in and returns only what it needs', async () => {
++    const d = deps();
++    const r = await handleAuth({ agent_id: ID.toUpperCase(), credential: CRED }, d);
++    expect(r.status).toBe(200);
++    expect(r.body).toEqual({ ...SESSION, agent_id: ID, branch_id: 'branch-1' });
++    expect(JSON.stringify(r.body)).not.toContain(CRED);
++    expect(d.calls.signIn).toHaveBeenCalledWith(`agent-${ID}@agents.nkps.in`, CRED);
++    expect(d.calls.dropOtherSessions).toHaveBeenCalledWith('jwt.token.value');
++  });
++
++  it('does not fail the sign-in if tidying old sessions fails', async () => {
++    const d = deps({
++      dropOtherSessions: vi.fn(async () => {
++        throw new Error('x');
++      }),
++    });
++    expect((await handleAuth({ agent_id: ID, credential: CRED }, d)).status).toBe(200);
++  });
++
++  it('refuses an unknown agent', async () => {
++    const d = deps({ lookup: vi.fn(async () => null) });
++    const r = await handleAuth({ agent_id: ID, credential: CRED }, d);
++    expect(r).toEqual({ status: 401, body: { error: NOT_REGISTERED, code: 'unauthorized' } });
++    expect(d.calls.signIn).not.toHaveBeenCalled();
++  });
++
++  it('refuses an agent that has not finished pairing', async () => {
++    const d = deps({
++      lookup: vi.fn(async () => ({ status: 'pending' as const, branch_id: 'b', auth_user_id: null })),
++    });
++    expect((await handleAuth({ agent_id: ID, credential: CRED }, d)).status).toBe(401);
++    expect(d.calls.signIn).not.toHaveBeenCalled();
++  });
++
++  it('refuses a wrong credential with the same answer as an unknown agent', async () => {
++    const d = deps({ signIn: vi.fn(async () => null) });
++    const r = await handleAuth({ agent_id: ID, credential: CRED }, d);
++    expect(r).toEqual({ status: 401, body: { error: NOT_REGISTERED, code: 'unauthorized' } });
++    expect(d.calls.dropOtherSessions).not.toHaveBeenCalled();
++  });
++
++  it('refuses a revoked agent without signing in, and locks its login for good', async () => {
++    const d = deps({
++      lookup: vi.fn(async () => ({ status: 'revoked' as const, branch_id: 'b', auth_user_id: 'user-9' })),
++    });
++    const r = await handleAuth({ agent_id: ID, credential: CRED }, d);
++    expect(r).toEqual({ status: 403, body: { error: REVOKED, code: 'revoked' } });
++    expect(d.calls.signIn).not.toHaveBeenCalled();
++    expect(d.calls.banLogin).toHaveBeenCalledWith('user-9');
++  });
++
++  it('still answers "revoked" if locking the login fails', async () => {
++    const d = deps({
++      lookup: vi.fn(async () => ({ status: 'revoked' as const, branch_id: 'b', auth_user_id: 'u' })),
++      banLogin: vi.fn(async () => {
++        throw new Error('x');
++      }),
++    });
++    expect((await handleAuth({ agent_id: ID, credential: CRED }, d)).status).toBe(403);
++  });
++});
+diff --git a/supabase/functions/agent-auth/handler.ts b/supabase/functions/agent-auth/handler.ts
+new file mode 100644
+index 0000000..3068b6e
+--- /dev/null
++++ b/supabase/functions/agent-auth/handler.ts
+@@ -0,0 +1,61 @@
++// agent-auth: an agent proves who it is (agent id + long-lived credential) and receives a short-lived access token.
++// The token is a normal Supabase Auth access token for the agent's own login, so Row Level Security and Realtime
++// work unchanged. A revoked agent is refused here, and also by the database on every request.
++import { isUuid, reply, agentLoginEmail, type Reply } from '../_shared/agent-logic.ts';
++
++export type AuthDeps = {
++  lookup(
++    agentId: string,
++  ): Promise<{
++    status: 'pending' | 'active' | 'revoked';
++    branch_id: string;
++    auth_user_id: string | null;
++  } | null>;
++  signIn(
++    email: string,
++    password: string,
++  ): Promise<{ access_token: string; expires_in: number; expires_at: number } | null>;
++  /** Keep exactly one session per agent, so hourly sign-ins never pile up in auth.sessions. */
++  dropOtherSessions(accessToken: string): Promise<void>;
++  /** Make the login of a revoked agent unusable for good. */
++  banLogin(userId: string): Promise<void>;
++};
++
++export const NOT_REGISTERED = 'This agent is not registered. Pair it again with a new code.';
++export const REVOKED = 'This agent was revoked by IT Admin.';
++
++export async function handleAuth(body: unknown, deps: AuthDeps): Promise<Reply> {
++  if (typeof body !== 'object' || body === null)
++    return reply(400, { error: 'Send the agent details as JSON.' });
++  const b = body as Record<string, unknown>;
++  const credential = b.credential;
++  if (
++    !isUuid(b.agent_id) ||
++    typeof credential !== 'string' ||
++    credential.length < 20 ||
++    credential.length > 200
++  ) {
++    return reply(400, { error: 'Send the agent id and credential.' });
++  }
++  const agentId = b.agent_id.toLowerCase();
++
++  const agent = await deps.lookup(agentId);
++  if (!agent || agent.status === 'pending' || !agent.auth_user_id) {
++    return reply(401, { error: NOT_REGISTERED, code: 'unauthorized' });
++  }
++  if (agent.status === 'revoked') {
++    await deps.banLogin(agent.auth_user_id).catch(() => undefined);
++    return reply(403, { error: REVOKED, code: 'revoked' });
++  }
++
++  const session = await deps.signIn(agentLoginEmail(agentId), credential);
++  if (!session) return reply(401, { error: NOT_REGISTERED, code: 'unauthorized' });
++  await deps.dropOtherSessions(session.access_token).catch(() => undefined);
++  return reply(200, {
++    access_token: session.access_token,
++    expires_in: session.expires_in,
++    expires_at: session.expires_at,
++    agent_id: agentId,
++    branch_id: agent.branch_id,
++  });
++}
+diff --git a/supabase/functions/agent-auth/index.ts b/supabase/functions/agent-auth/index.ts
+new file mode 100644
+index 0000000..404f213
+--- /dev/null
++++ b/supabase/functions/agent-auth/index.ts
+@@ -0,0 +1,54 @@
++// Supabase Edge Function (Deno): agent-auth. Public endpoint (verify_jwt = false): the agent's credential is the proof.
++import { createClient } from 'npm:@supabase/supabase-js@2';
++import { handleAuth } from './handler.ts';
++
++const url = Deno.env.get('SUPABASE_URL')!;
++const opts = { auth: { persistSession: false, autoRefreshToken: false } };
++const admin = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
++  ...opts,
++  db: { schema: 'core' },
++});
++const anon = createClient(url, Deno.env.get('SUPABASE_ANON_KEY')!, opts);
++
++Deno.serve(async (req) => {
++  const send = (status: number, body: unknown) =>
++    new Response(JSON.stringify(body), {
++      status,
++      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
++    });
++  if (req.method !== 'POST') return send(405, { error: 'Use POST.' });
++  let body: unknown;
++  try {
++    body = await req.json();
++  } catch {
++    return send(400, { error: 'Send the agent details as JSON.' });
++  }
++  try {
++    const result = await handleAuth(body, {
++      lookup: async (agentId) => {
++        const { data, error } = await admin.rpc('agent_lookup', { p_agent_id: agentId });
++        if (error) throw error;
++        return data ?? null;
++      },
++      signIn: async (email, password) => {
++        const { data, error } = await anon.auth.signInWithPassword({ email, password });
++        if (error || !data.session) return null;
++        const s = data.session;
++        return {
++          access_token: s.access_token,
++          expires_in: s.expires_in,
++          expires_at: s.expires_at ?? Math.floor(Date.now() / 1000) + s.expires_in,
++        };
++      },
++      dropOtherSessions: async (token) => {
++        await admin.auth.admin.signOut(token, 'others');
++      },
++      banLogin: async (userId) => {
++        await admin.auth.admin.updateUserById(userId, { ban_duration: '876000h' });
++      },
++    });
++    return send(result.status, result.body);
++  } catch {
++    return send(500, { error: 'Could not sign in. Try again in a minute.' });
++  }
++});
+diff --git a/supabase/functions/agent-auth/package.json b/supabase/functions/agent-auth/package.json
+new file mode 100644
+index 0000000..ef6ac63
+--- /dev/null
++++ b/supabase/functions/agent-auth/package.json
+@@ -0,0 +1,10 @@
++{
++  "name": "@nkps/fn-agent-auth",
++  "version": "0.1.0",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "typecheck": "tsc -p tsconfig.json",
++    "test": "vitest run"
++  }
++}
+diff --git a/supabase/functions/agent-auth/tsconfig.json b/supabase/functions/agent-auth/tsconfig.json
+new file mode 100644
+index 0000000..0b18a71
+--- /dev/null
++++ b/supabase/functions/agent-auth/tsconfig.json
+@@ -0,0 +1,5 @@
++{
++  "extends": "../../../tsconfig.base.json",
++  "compilerOptions": { "allowImportingTsExtensions": true },
++  "include": ["handler.ts", "handler.test.ts", "../_shared/*.ts"]
++}
+diff --git a/supabase/functions/agent-register/handler.test.ts b/supabase/functions/agent-register/handler.test.ts
+new file mode 100644
+index 0000000..344caf7
+--- /dev/null
++++ b/supabase/functions/agent-register/handler.test.ts
+@@ -0,0 +1,103 @@
++import { describe, expect, it, vi } from 'vitest';
++import { generateCredential } from '../_shared/agent-logic.ts';
++import { handleRegister, INVALID_CODE, type RegisterDeps } from './handler.ts';
++
++const AGENT = {
++  agent_id: '11111111-1111-4111-8111-111111111111',
++  branch_id: '22222222-2222-4222-8222-222222222222',
++  name: 'Front office',
++};
++
++function deps(
++  over: Partial<RegisterDeps> = {},
++): RegisterDeps & { calls: Record<string, ReturnType<typeof vi.fn>> } {
++  const calls = {
++    redeem: vi.fn(async () => AGENT),
++    createLogin: vi.fn(async () => ({ userId: 'user-1' })),
++    complete: vi.fn(async () => true),
++    deleteLogin: vi.fn(async () => undefined),
++  };
++  return { ...calls, ...over, calls } as never;
++}
++
++describe('agent-register', () => {
++  it.each([
++    ['text', 'hello'],
++    ['no code', {}],
++    ['short code', { pairing_code: 'ABC' }],
++    ['look-alike letters', { pairing_code: 'ABCDE-FGHO1' }],
++    ['number', { pairing_code: 12345 }],
++  ])('refuses %s without touching the database', async (_n, body) => {
++    const d = deps();
++    const r = await handleRegister(body, d);
++    expect(r.status).toBe(400);
++    expect(d.calls.redeem).not.toHaveBeenCalled();
++  });
++
++  it('answers a wrong, used or expired code the same way and creates nothing', async () => {
++    const d = deps({ redeem: vi.fn(async () => null) });
++    const r = await handleRegister({ pairing_code: 'ABCDE-FGH23' }, d);
++    expect(r).toEqual({ status: 401, body: { error: INVALID_CODE } });
++    expect(d.calls.createLogin).not.toHaveBeenCalled();
++  });
++
++  it('pairs: login for the agent, activation, and the credential returned once', async () => {
++    const d = deps();
++    const r = await handleRegister(
++      {
++        pairing_code: 'abcde fgh23',
++        hostname: '  FRONT-PC\u0000 ',
++        version: '1.0.0',
++        capabilities: ['ping', 'Bad Type', 42, 'print.pdf'],
++      },
++      d,
++    );
++    expect(r.status).toBe(201);
++    expect(r.body.agent_id).toBe(AGENT.agent_id);
++    expect(r.body.branch_id).toBe(AGENT.branch_id);
++    expect(String(r.body.credential)).toMatch(/^[A-Za-z0-9_-]{43}$/);
++    expect(d.calls.redeem).toHaveBeenCalledWith('abcde fgh23');
++    const login = d.calls.createLogin.mock.calls[0]![0] as { email: string; password: string };
++    expect(login.email).toBe(`agent-${AGENT.agent_id}@agents.nkps.in`);
++    expect(login.password).toBe(r.body.credential);
++    expect(d.calls.complete).toHaveBeenCalledWith({
++      agentId: AGENT.agent_id,
++      userId: 'user-1',
++      hostname: 'FRONT-PC',
++      version: '1.0.0',
++      capabilities: ['ping', 'print.pdf'],
++    });
++  });
++
++  it('stops if the login cannot be created, and tells IT Admin to issue a new code', async () => {
++    const d = deps({ createLogin: vi.fn(async () => null) });
++    const r = await handleRegister({ pairing_code: 'ABCDE-FGH23' }, d);
++    expect(r.status).toBe(500);
++    expect(String(r.body.error)).toContain('new code');
++    expect(r.body.credential).toBeUndefined();
++    expect(d.calls.complete).not.toHaveBeenCalled();
++  });
++
++  it('removes the login again if the agent cannot be activated', async () => {
++    const d = deps({ complete: vi.fn(async () => false) });
++    const r = await handleRegister({ pairing_code: 'ABCDE-FGH23' }, d);
++    expect(r.status).toBe(500);
++    expect(r.body.credential).toBeUndefined();
++    expect(d.calls.deleteLogin).toHaveBeenCalledWith('user-1');
++  });
++});
++
++describe('generateCredential', () => {
++  it('is 256 random bits as 43 URL-safe characters, different every time', () => {
++    const seen = new Set(Array.from({ length: 50 }, () => generateCredential()));
++    expect(seen.size).toBe(50);
++    for (const c of seen) expect(c).toMatch(/^[A-Za-z0-9_-]{43}$/);
++  });
++  it('refuses a short random source', () => {
++    expect(() => generateCredential(() => new Uint8Array(8))).toThrow();
++  });
++  it('encodes bytes exactly (known answer)', () => {
++    expect(generateCredential(() => new Uint8Array(32))).toBe('A'.repeat(43));
++    expect(generateCredential(() => new Uint8Array(32).fill(255))).toBe('_'.repeat(42) + '8');
++  });
++});
+diff --git a/supabase/functions/agent-register/handler.ts b/supabase/functions/agent-register/handler.ts
+new file mode 100644
+index 0000000..db59d47
+--- /dev/null
++++ b/supabase/functions/agent-register/handler.ts
+@@ -0,0 +1,69 @@
++// agent-register: an agent exchanges a one-time pairing code for its own login and long-lived credential.
++// No Deno APIs here; index.ts supplies the real dependencies, the tests supply fakes.
++import {
++  agentLoginEmail,
++  cleanCapabilities,
++  cleanText,
++  generateCredential,
++  isValidPairingCode,
++  reply,
++  type Reply,
++} from '../_shared/agent-logic.ts';
++
++export type RegisterDeps = {
++  /** Database: marks the code used and returns the agent, or null for a wrong, used or expired code. */
++  redeem(code: string): Promise<{ agent_id: string; branch_id: string; name: string } | null>;
++  /** Auth: creates the agent's own login. */
++  createLogin(input: {
++    email: string;
++    password: string;
++    agentId: string;
++    branchId: string;
++  }): Promise<{ userId: string } | null>;
++  /** Database: activates the agent. False if it could not be activated. */
++  complete(input: {
++    agentId: string;
++    userId: string;
++    hostname?: string;
++    version?: string;
++    capabilities: string[];
++  }): Promise<boolean>;
++  deleteLogin(userId: string): Promise<void>;
++  credential?: () => string;
++};
++
++export const INVALID_CODE = 'This pairing code is not valid or has expired. Ask IT Admin for a new one.';
++
++export async function handleRegister(body: unknown, deps: RegisterDeps): Promise<Reply> {
++  if (typeof body !== 'object' || body === null)
++    return reply(400, { error: 'Send the pairing details as JSON.' });
++  const b = body as Record<string, unknown>;
++  if (!isValidPairingCode(b.pairing_code))
++    return reply(400, { error: 'The pairing code should look like ABCDE-FGH23.' });
++
++  const agent = await deps.redeem(b.pairing_code);
++  if (!agent) return reply(401, { error: INVALID_CODE });
++
++  const credential = (deps.credential ?? generateCredential)();
++  const login = await deps.createLogin({
++    email: agentLoginEmail(agent.agent_id),
++    password: credential,
++    agentId: agent.agent_id,
++    branchId: agent.branch_id,
++  });
++  // The code is already used up, so a failure from here on needs a fresh code from IT Admin.
++  if (!login) return reply(500, { error: 'Pairing could not be finished. Ask IT Admin for a new code.' });
++
++  const ok = await deps.complete({
++    agentId: agent.agent_id,
++    userId: login.userId,
++    hostname: cleanText(b.hostname, 120),
++    version: cleanText(b.version, 40),
++    capabilities: cleanCapabilities(b.capabilities),
++  });
++  if (!ok) {
++    await deps.deleteLogin(login.userId); // never leave a working login behind for an agent that is not active
++    return reply(500, { error: 'Pairing could not be finished. Ask IT Admin for a new code.' });
++  }
++  return reply(201, { agent_id: agent.agent_id, branch_id: agent.branch_id, name: agent.name, credential });
++}
+diff --git a/supabase/functions/agent-register/index.ts b/supabase/functions/agent-register/index.ts
+new file mode 100644
+index 0000000..5ff2086
+--- /dev/null
++++ b/supabase/functions/agent-register/index.ts
+@@ -0,0 +1,59 @@
++// Supabase Edge Function (Deno): agent-register. Public endpoint (verify_jwt = false): the pairing code is the proof.
++import { createClient } from 'npm:@supabase/supabase-js@2';
++import { handleRegister } from './handler.ts';
++
++const url = Deno.env.get('SUPABASE_URL')!;
++const admin = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
++  auth: { persistSession: false, autoRefreshToken: false },
++  db: { schema: 'core' },
++});
++
++Deno.serve(async (req) => {
++  const send = (status: number, body: unknown) =>
++    new Response(JSON.stringify(body), {
++      status,
++      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
++    });
++  if (req.method !== 'POST') return send(405, { error: 'Use POST.' });
++  let body: unknown;
++  try {
++    body = await req.json();
++  } catch {
++    return send(400, { error: 'Send the pairing details as JSON.' });
++  }
++  try {
++    const result = await handleRegister(body, {
++      redeem: async (code) => {
++        const { data, error } = await admin.rpc('agent_redeem_pairing', { p_code: code });
++        if (error) throw error;
++        return data ?? null;
++      },
++      createLogin: async ({ email, password, agentId, branchId }) => {
++        const { data, error } = await admin.auth.admin.createUser({
++          email,
++          password,
++          email_confirm: true,
++          app_metadata: { nkps_role: 'agent', agent_id: agentId, branch_id: branchId },
++          user_metadata: { agent: true },
++        });
++        return error || !data.user ? null : { userId: data.user.id };
++      },
++      complete: async ({ agentId, userId, hostname, version, capabilities }) => {
++        const { error } = await admin.rpc('agent_complete_registration', {
++          p_agent_id: agentId,
++          p_auth_user_id: userId,
++          p_hostname: hostname ?? null,
++          p_version: version ?? null,
++          p_capabilities: capabilities,
++        });
++        return !error;
++      },
++      deleteLogin: async (userId) => {
++        await admin.auth.admin.deleteUser(userId);
++      },
++    });
++    return send(result.status, result.body);
++  } catch {
++    return send(500, { error: 'Pairing failed. Try again in a minute.' });
++  }
++});
+diff --git a/supabase/functions/agent-register/package.json b/supabase/functions/agent-register/package.json
+new file mode 100644
+index 0000000..379cfd0
+--- /dev/null
++++ b/supabase/functions/agent-register/package.json
+@@ -0,0 +1,10 @@
++{
++  "name": "@nkps/fn-agent-register",
++  "version": "0.1.0",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "typecheck": "tsc -p tsconfig.json",
++    "test": "vitest run"
++  }
++}
+diff --git a/supabase/functions/agent-register/tsconfig.json b/supabase/functions/agent-register/tsconfig.json
+new file mode 100644
+index 0000000..0b18a71
+--- /dev/null
++++ b/supabase/functions/agent-register/tsconfig.json
+@@ -0,0 +1,5 @@
++{
++  "extends": "../../../tsconfig.base.json",
++  "compilerOptions": { "allowImportingTsExtensions": true },
++  "include": ["handler.ts", "handler.test.ts", "../_shared/*.ts"]
++}
+-- 
+2.43.0
+

@@ -1,0 +1,416 @@
+From a9bf9b84d3e5b7440b4cac72addab04e5d68d799 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 10:35:19 +0000
+Subject: [PATCH 10/13] docs(M1): agent guide and deploy notes; CI and release
+ workflow; e2e port check
+
+---
+ .github/workflows/ci.yml                  |  20 +++-
+ .github/workflows/deploy-supabase.yml     |  12 ++-
+ .github/workflows/release-agent.yml       |  80 ++++++++++++++++
+ agent/scripts/release.ts                  |   1 +
+ agent/src/handlers/index.ts               |   2 +-
+ agent/test/e2e.itest.ts                   |  11 +++
+ agent/windows/install.ps1                 |   6 +-
+ docs/AGENT.md                             | 107 ++++++++++++++++++++++
+ docs/DEPLOY.md                            |   6 +-
+ supabase/functions/_shared/agent-logic.ts |   6 +-
+ supabase/functions/agent-auth/handler.ts  |   4 +-
+ 11 files changed, 237 insertions(+), 18 deletions(-)
+ create mode 100644 .github/workflows/release-agent.yml
+ create mode 100644 docs/AGENT.md
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index b86398c..c46b5c4 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -6,15 +6,20 @@ on:
+ jobs:
+   typescript:
+     runs-on: ubuntu-latest
++    strategy:
++      matrix:
++        node: [22, 24] # the Local Agent ships Node 24 but must keep working on 22
+     steps:
+       - uses: actions/checkout@v4
+       - uses: pnpm/action-setup@v4
+       - uses: actions/setup-node@v4
+-        with: { node-version: 22, cache: pnpm }
++        with: { node-version: '${{ matrix.node }}', cache: pnpm }
+       - run: pnpm install --frozen-lockfile
+       - run: pnpm lint
+       - run: pnpm typecheck
+       - run: pnpm test
++      - name: Bundle the Local Agent
++        run: pnpm --filter @nkps/agent build
+       - name: Build the web app
+         run: pnpm build
+         env:
+@@ -44,13 +49,20 @@ jobs:
+       - uses: actions/checkout@v4
+       - uses: denoland/setup-deno@v2
+         with: { deno-version: v2.x }
+-      - name: Type-check the Edge Function (in a scratch copy so Deno never touches the workspace)
++      - name: Type-check the Edge Functions (in scratch copies so Deno never touches the workspace)
+         run: |
+           mkdir /tmp/fn && cp supabase/functions/admin-create-user/index.ts supabase/functions/admin-create-user/logic.ts /tmp/fn/
+-          cd /tmp/fn && echo '{"nodeModulesDir":"auto"}' > deno.json && deno check index.ts
++          (cd /tmp/fn && echo '{"nodeModulesDir":"auto"}' > deno.json && deno check index.ts)
++          for f in agent-register agent-auth; do
++            mkdir -p "/tmp/fn-$f/fn/$f" "/tmp/fn-$f/fn/_shared"
++            cp "supabase/functions/$f/index.ts" "supabase/functions/$f/handler.ts" "/tmp/fn-$f/fn/$f/"
++            cp supabase/functions/_shared/agent-logic.ts "/tmp/fn-$f/fn/_shared/"
++            (cd "/tmp/fn-$f/fn" && echo '{"nodeModulesDir":"auto"}' > deno.json && deno check "$f/index.ts")
++          done
+ 
+   integration:
+-    # Real PostgreSQL + real PostgREST: the web app's API code and the files Worker run against actual JWT checking and RLS.
++    # Real PostgreSQL + real PostgREST: the web app's API code, the files Worker and the Local Agent (including the built
++    # bundle running as its own process) run against actual JWT checking and RLS.
+     runs-on: ubuntu-latest
+     services:
+       postgres:
+diff --git a/.github/workflows/deploy-supabase.yml b/.github/workflows/deploy-supabase.yml
+index 83ccadf..cb96796 100644
+--- a/.github/workflows/deploy-supabase.yml
++++ b/.github/workflows/deploy-supabase.yml
+@@ -1,5 +1,5 @@
+-name: Deploy database and Edge Function (manual)
+-# Applies supabase/migrations to the hosted project and deploys admin-create-user. Run it by hand, on purpose.
++name: Deploy database and Edge Functions (manual)
++# Applies supabase/migrations to the hosted project and deploys the Edge Functions. Run it by hand, on purpose.
+ on:
+   workflow_dispatch:
+ 
+@@ -20,5 +20,9 @@ jobs:
+       - run: supabase link --project-ref "$PROJECT_REF" --yes
+       - name: Apply migrations
+         run: supabase db push --remote --yes
+-      - name: Deploy the Edge Function
+-        run: supabase functions deploy admin-create-user --project-ref "$PROJECT_REF" --use-api --yes
++      - name: Deploy the Edge Functions
++        run: |
++          supabase functions deploy admin-create-user --project-ref "$PROJECT_REF" --use-api --yes
++          # Agents have no login yet when they call these two: the pairing code / credential is the proof.
++          supabase functions deploy agent-register --project-ref "$PROJECT_REF" --use-api --no-verify-jwt --yes
++          supabase functions deploy agent-auth --project-ref "$PROJECT_REF" --use-api --no-verify-jwt --yes
+diff --git a/.github/workflows/release-agent.yml b/.github/workflows/release-agent.yml
+new file mode 100644
+index 0000000..52c3a3d
+--- /dev/null
++++ b/.github/workflows/release-agent.yml
+@@ -0,0 +1,80 @@
++name: Release Local Agent (manual or tag)
++# Builds the agent, signs the release manifest, publishes the auto-update files to the release bucket, and attaches the
++# first-install bundle (with Node and the service wrapper) to a GitHub release.
++#
++# One-time setup (see docs/AGENT.md):
++#   1. pnpm --filter @nkps/agent keygen   -> commit the PUBLIC key as agent/release-public-key.txt
++#   2. GitHub secrets: AGENT_SIGNING_KEY (the private key), CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
++#   3. GitHub variable: AGENT_RELEASE_BUCKET (an R2 bucket with public read, used only for these signed files)
++#
++# Bump "version" in agent/package.json first: agents only install a version higher than the one they run.
++on:
++  workflow_dispatch:
++  push:
++    tags: ['agent-v*']
++
++permissions:
++  contents: write
++
++jobs:
++  release:
++    runs-on: ubuntu-latest
++    environment: production
++    env:
++      NODE_RUNTIME_MAJOR: '24'
++      WINSW_URL: https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe
++      WINSW_SHA256: 05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da
++    steps:
++      - uses: actions/checkout@v4
++      - uses: pnpm/action-setup@v4
++      - uses: actions/setup-node@v4
++        with: { node-version: 22, cache: pnpm }
++      - run: pnpm install --frozen-lockfile
++
++      - name: The release key must be in place
++        run: |
++          key="$(tr -d '[:space:]' < agent/release-public-key.txt 2>/dev/null || true)"
++          [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "agent/release-public-key.txt is missing or not a valid key. Run: pnpm --filter @nkps/agent keygen"; exit 1; }
++          [ -n "${{ secrets.AGENT_SIGNING_KEY }}" ] || { echo "Secret AGENT_SIGNING_KEY is not set."; exit 1; }
++
++      - name: Test
++        run: pnpm --filter @nkps/agent typecheck && pnpm --filter @nkps/agent test
++      - name: Build
++        run: pnpm --filter @nkps/agent build
++
++      - name: Fetch Node for Windows (checksum from nodejs.org) and the service wrapper (pinned checksum)
++        run: |
++          mkdir -p /tmp/runtime && cd /tmp/runtime
++          base="https://nodejs.org/dist/latest-v${NODE_RUNTIME_MAJOR}.x"
++          curl -fsSL -o SHASUMS256.txt "$base/SHASUMS256.txt"
++          zip="$(grep -oE "node-v[0-9.]+-win-x64\.zip" SHASUMS256.txt | head -1)"
++          curl -fsSL -o "$zip" "$base/$zip"
++          grep " $zip\$" SHASUMS256.txt | sha256sum -c -
++          unzip -q "$zip" && cp "${zip%.zip}/node.exe" node.exe
++          curl -fsSL -o winsw.exe "$WINSW_URL"
++          echo "$WINSW_SHA256  winsw.exe" | sha256sum -c -
++
++      - name: Sign and pack
++        env:
++          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
++        run: pnpm --filter @nkps/agent release --out "$PWD/agent/dist/publish" --runtime-dir /tmp/runtime
++
++      - name: Publish the update files (package first, manifest last)
++        env:
++          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
++          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
++          BUCKET: ${{ vars.AGENT_RELEASE_BUCKET }}
++        run: |
++          cd agent/dist/publish
++          for f in nkps-agent-app-*.zip latest.json.sig latest.json; do
++            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --remote
++          done
++
++      - name: Attach the first-install bundle to a GitHub release
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          version="$(node -p "require('./agent/package.json').version")"
++          gh release create "agent-v$version" --title "Local Agent $version" --notes "Signed release. Install with install.ps1 (see README.txt inside)." \
++            "agent/dist/publish/nkps-agent-$version-win-x64.zip" 2>/dev/null \
++            || gh release upload "agent-v$version" "agent/dist/publish/nkps-agent-$version-win-x64.zip" --clobber
+diff --git a/agent/scripts/release.ts b/agent/scripts/release.ts
+index b9dbb0b..b6b97ff 100644
+--- a/agent/scripts/release.ts
++++ b/agent/scripts/release.ts
+@@ -48,6 +48,7 @@ if (runtimeDir) {
+     [`NKPS-Agent/releases/${version}/package.json`]: pkgJson,
+     'NKPS-Agent/install.ps1': readFileSync(join(win, 'install.ps1')),
+     'NKPS-Agent/uninstall.ps1': readFileSync(join(win, 'uninstall.ps1')),
++    'NKPS-Agent/check-ports.ps1': readFileSync(join(win, 'check-ports.ps1')),
+     'NKPS-Agent/nkps-agent.xml': readFileSync(join(win, 'nkps-agent.xml')),
+     'NKPS-Agent/README.txt': readFileSync(join(win, 'README.txt')),
+   };
+diff --git a/agent/src/handlers/index.ts b/agent/src/handlers/index.ts
+index 83d20ea..2ac4996 100644
+--- a/agent/src/handlers/index.ts
++++ b/agent/src/handlers/index.ts
+@@ -1,4 +1,4 @@
+-import { HandlerRegistry } from '../registry';
++import type { HandlerRegistry } from '../registry';
+ import { ping } from './ping';
+ 
+ /** Every handler this build knows. Later milestones add their own line here (print.pdf, whatsapp.send, ...). */
+diff --git a/agent/test/e2e.itest.ts b/agent/test/e2e.itest.ts
+index 570728e..e527d63 100644
+--- a/agent/test/e2e.itest.ts
++++ b/agent/test/e2e.itest.ts
+@@ -260,6 +260,17 @@ describe('the built agent, as a separate process', () => {
+     expect(mb).toBeLessThan(150);
+   });
+ 
++  it('opens no listening port (the Linux version of the port listing in the acceptance check)', () => {
++    const pid = main.pid as number;
++    const listening = execFileSync('ss', ['-H', '-lntup'], { encoding: 'utf8' })
++      .split('\n')
++      .filter((l) => l.includes(`pid=${pid},`));
++    expect(listening, listening.join('\n')).toEqual([]);
++    // and it does have outbound connections, so the check is looking at the right process
++    const all = execFileSync('ss', ['-H', '-ntup'], { encoding: 'utf8' }).split('\n');
++    expect(all.some((l) => l.includes(`pid=${pid},`))).toBe(true);
++  });
++
+   it('never writes its credential into the logs', () => {
+     const credential = JSON.parse(JSON.parse(readFileSync(join(home, 'credential.json'), 'utf8')).data)
+       .credential as string;
+diff --git a/agent/windows/install.ps1 b/agent/windows/install.ps1
+index 7ed1044..b94ffef 100644
+--- a/agent/windows/install.ps1
++++ b/agent/windows/install.ps1
+@@ -80,9 +80,11 @@ Remove-Item (Join-Path $DataDir 'release-state.json') -ErrorAction SilentlyConti
+ $config = @{ supabaseUrl = $SupabaseUrl.TrimEnd('/'); supabaseAnonKey = $AnonKey; releaseBaseUrl = $ReleaseBaseUrl.TrimEnd('/'); logLevel = 'info' } | ConvertTo-Json
+ [IO.File]::WriteAllText((Join-Path $DataDir 'config.json'), $config, (New-Object Text.UTF8Encoding $false))
+ 
+-$account = if ($RunAs -eq 'LocalSystem') { 'NT AUTHORITY\SYSTEM' } else { 'NT AUTHORITY\LOCAL SERVICE' }
++# Well-known SIDs work on any Windows language: S-1-5-18 SYSTEM, S-1-5-19 LocalService, S-1-5-32-544 Administrators.
++$account = if ($RunAs -eq 'LocalSystem') { 'LocalSystem' } else { 'NT AUTHORITY\LocalService' }
++$accountSid = if ($RunAs -eq 'LocalSystem') { '*S-1-5-18' } else { '*S-1-5-19' }
+ # Only administrators, SYSTEM and the service account may touch this folder (it holds the credential and the code it runs).
+-& icacls $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${account}:(OI)(CI)M" | Out-Null
++& icacls $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${accountSid}:(OI)(CI)M" | Out-Null
+ if ($LASTEXITCODE -ne 0) { Fail 'Could not set permissions on the data folder.' }
+ 
+ # ---- 4. pair --------------------------------------------------------------------------------------------------------
+diff --git a/docs/AGENT.md b/docs/AGENT.md
+new file mode 100644
+index 0000000..7699c5d
+--- /dev/null
++++ b/docs/AGENT.md
+@@ -0,0 +1,107 @@
++# The Local Agent (M1)
++
++A small program that runs as a Windows service on one computer in a branch office. It **connects out** to the portal
++over HTTPS and does jobs the portal sends it. In M1 the only job is `ping`; printing, PDF rendering and WhatsApp
++(M2, M7, M11) will each add a handler and nothing else. It opens **no ports**, so nothing on the school network or router
++needs changing.
++
++## How it works (one minute)
++
++1. **Pairing.** IT Admin opens *Administration, Local agents, Add agent*, picks the branch and a name, and gets a
++   one-time code such as `K7MQ2-X9RTB` (works once, about 15 minutes; only its SHA-256 is stored).
++2. The installer sends that code to the `agent-register` Edge Function. The function creates a login for this agent
++   in Supabase Auth and returns a long random **credential** once. The agent saves it **encrypted with Windows DPAPI**
++   (machine scope, so the service account can read it; the file is locked to administrators, SYSTEM and the service account).
++3. Every hour or so the agent sends its agent id and credential to `agent-auth` and receives an ordinary short-lived
++   Supabase access token. With it the database knows *which agent* is asking, so Row Level Security lets it see
++   only jobs of its own branch (and jobs aimed at it), and only through a few functions. It cannot read staff, files,
++   settings or anything else.
++4. **Heartbeat** every 60 s (version, computer name, capabilities, free disk). The portal shows Online when the last
++   heartbeat is under 150 s old.
++5. **Jobs.** New jobs reach the agent through Realtime; it also looks every 30 s, so a missed event costs seconds, not jobs.
++   `core.claim_agent_job` takes a job atomically (`FOR UPDATE SKIP LOCKED`), so two agents never run the same one.
++   Each job has a time limit, a number of tries (waits 30 s, 60 s, 2 min ... between tries), and can be cancelled from the portal.
++6. **Revoke.** *Revoke* takes effect on the agent's very next request, even though its token may still be valid for an hour.
++
++Timings, limits and the pairing-code lifetime are **settings** (group `agent`, edited in *Administration, Settings*), never constants in the code.
++
++## Installing on a branch computer
++
++Needs Windows 10 or later, 64-bit, and an administrator.
++
++1. In the portal, add the agent and keep the pairing code on screen.
++2. Download `nkps-agent-<version>-win-x64.zip` from the GitHub release `agent-v<version>` and unpack **all of it**.
++3. Open PowerShell **as Administrator** in that folder and run (values are in `docs/DEPLOY.md`; the anon key is public by design):
++
++   ```powershell
++   .\install.ps1 -SupabaseUrl https://YOUR-PROJECT.supabase.co -AnonKey YOUR_ANON_KEY `
++                 -PairingCode ABCDE-FGH23 -ReleaseBaseUrl https://YOUR-RELEASE-ADDRESS/agent
++   ```
++
++   Leave out `-ReleaseBaseUrl` to switch automatic updates off. The agent should show **Online** within a minute or two.
++4. Check: `Get-Service NKPSAgent`, `Get-Content $env:ProgramData\NKPS-Agent\logs\agent.log -Tail 20`, and `.\check-ports.ps1`
++   (lists listening ports of the service; expected "No listening ports").
++5. Restart the computer once and confirm the agent comes back Online without anyone signing in.
++
++Remove with `.\uninstall.ps1` (add `-RemoveData` to delete settings and the saved credential), then *Revoke* it in the portal.
++
++Where things live: program in `C:\Program Files\NKPS-Agent` (read-only for the service); settings, logs, releases and
++the encrypted credential in `C:\ProgramData\NKPS-Agent`.
++
++### Which Windows account it runs as (the trade-off)
++
++- **LocalService (default).** A built-in low-privilege account: no network identity, cannot touch other users' files.
++  It can use printers installed **for the whole computer**.
++- **LocalSystem** (`-RunAs LocalSystem`). Use only if printing needs it. Printers added for one Windows user (for example
++  a network printer connected from that user's session) are not visible to LocalService. LocalSystem is far more powerful,
++  so a mistake in the agent would matter more.
++- A dedicated named account with its own password would be even tighter but needs the "log on as a service" right and a stored
++  password; it was left out of M1. Decide when M2 (printing) shows what it really needs.
++
++Because the service account can write the releases folder (that is how updates are swapped in), the code it runs is
++protected by the **signature check**, not by file permissions alone.
++
++## Releasing a new version
++
++One-time setup:
++
++1. `pnpm --filter @nkps/agent keygen`. Commit the **public** key as `agent/release-public-key.txt`; it is built into every agent.
++   Store the **private** key as the GitHub secret `AGENT_SIGNING_KEY` and keep a copy somewhere safe. Without it no update can be signed;
++   if it leaks, anyone can push code to every school computer, so treat it like the master password.
++2. Create an R2 bucket for release files with **public read** (it holds only signed packages, no school data) and set the GitHub
++   variable `AGENT_RELEASE_BUCKET`. Add secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (the same as the Worker deploy).
++   The public address of the bucket plus `/agent` is the `-ReleaseBaseUrl`.
++
++Each release: raise `version` in `agent/package.json`, push a tag `agent-v<version>` (or run *Release Local Agent* by hand).
++The workflow tests, builds, downloads Node 24 for Windows (checksum from nodejs.org) and the service wrapper WinSW (pinned
++checksum), signs, uploads the package then `latest.json.sig` then `latest.json` to R2, and attaches the install bundle to a GitHub release.
++
++What an agent does about updates: once a day (first check 5 minutes after start) it downloads `latest.json` and its signature,
++checks the **Ed25519 signature** with the built-in public key, ignores any version that is not higher than the one running
++(so an old signed manifest cannot be replayed), downloads the package, checks its **size and SHA-256 against the signed manifest**,
++unpacks it to a scratch folder (refusing any path that leaves it), and only then switches over. The previous version is kept.
++The new version is on **trial** until it reports to the portal; if it fails to start three times it is abandoned,
++the previous version returns and the bad one is never tried again. Updating the Node runtime itself needs a reinstall.
++
++## Adding a job type (for later milestones)
++
++```ts
++// agent/src/handlers/print.ts
++import type { Handler } from '../registry';
++export const printPdf: Handler = async (payload, { signal, log }) => { /* do the work; honour signal; return a small JSON result */ };
++// agent/src/handlers/index.ts: registry.register('print.pdf', printPdf)
++```
++
++Throw `PermanentError` when trying again cannot help. On the database side, a module's own function calls
++`core.enqueue_agent_job(branch, 'print.pdf', payload, target_agent, timeout, tries, 'print', source_id)` (not callable from the browser)
++after checking its own permission. Handlers appear in the agent's capabilities automatically.
++
++## Troubleshooting
++
++| What you see | What to check |
++|---|---|
++| Installer says pairing did not work | The code works once and for ~15 minutes. Make a new one (*Local agents, New code*). Check the portal address and that the computer has internet. |
++| Shows *Offline* | Is the computer on and online? `Get-Service NKPSAgent`; read `agent.log`. A proxy or filter may be blocking `*.supabase.co`. |
++| Log says "revoked" | IT Admin revoked it. Uninstall, add a new agent, install again. |
++| Pings never answer | Live updates may be blocked (WebSockets); the agent still finds jobs every 30 s. Wait up to 30 s. |
++| Update keeps being "refused" | Look at the reason in the log: bad signature (wrong key in the build), or a package that does not match its manifest. |
+diff --git a/docs/DEPLOY.md b/docs/DEPLOY.md
+index fbeb296..12aaa13 100644
+--- a/docs/DEPLOY.md
++++ b/docs/DEPLOY.md
+@@ -1,4 +1,4 @@
+-# Deploying NKPS Suite (M0)
++# Deploying NKPS Suite (M0, plus the Local Agent from M1: see `docs/AGENT.md`)
+ 
+ Everything here uses free plans. Follow the steps in order. Each step says how to check it worked.
+ Anything marked **(not yet tried live)** was built and tested here, but this guide has not been followed on the real accounts, so tell the developer straight away if a screen looks different from what is described.
+@@ -42,11 +42,11 @@ Authentication section of the dashboard:
+ Easiest: let GitHub do it.
+ 
+ 1. In GitHub, repository **Settings, Secrets and variables, Actions**, add: `SUPABASE_ACCESS_TOKEN` (supabase.com, Account, Access Tokens), `SUPABASE_PROJECT_REF` (the `abcdxyz` part of the URL), `SUPABASE_DB_PASSWORD`.
+-2. **Actions, "Deploy database and Edge Function (manual)", Run workflow.** It applies every file in `supabase/migrations` and deploys `admin-create-user`. **(not yet tried live)**
++2. **Actions, "Deploy database and Edge Functions (manual)", Run workflow.** It applies every file in `supabase/migrations` and deploys `admin-create-user`, `agent-register` and `agent-auth` (the last two without a sign-in check, because an agent has no login until it pairs). **(not yet tried live)**
+ 3. Check: Supabase **Table Editor**, schema `core`: you should see `branches` (2 rows: Bhubaneswar and Daspalla), `roles` (6 rows), `permissions` (about 60 rows), `modules` (7 rows).
+ 4. Check: **Database, Publications, supabase_realtime** lists `core.notifications`.
+ 
+-Developers can also do it from their own computer with Supabase CLI 3.5.0: `supabase link --project-ref <ref>`, then `supabase db push --remote --yes`, then `supabase functions deploy admin-create-user --use-api --yes`. (`--remote` is needed because the CLI targets a local database by default, and `--yes` because it will not change a hosted project without it.)
++Developers can also do it from their own computer with Supabase CLI 3.5.0: `supabase link --project-ref <ref>`, then `supabase db push --remote --yes`, then `supabase functions deploy admin-create-user --use-api --yes` (and the same for `agent-register` and `agent-auth`, adding `--no-verify-jwt`). (`--remote` is needed because the CLI targets a local database by default, and `--yes` because it will not change a hosted project without it.)
+ 
+ ## 4. The first IT Admin
+ 
+diff --git a/supabase/functions/_shared/agent-logic.ts b/supabase/functions/_shared/agent-logic.ts
+index 9abe05f..54393f8 100644
+--- a/supabase/functions/_shared/agent-logic.ts
++++ b/supabase/functions/_shared/agent-logic.ts
+@@ -35,7 +35,11 @@ export const reply = (status: number, body: Record<string, unknown>): Reply => (
+ /** Text fields from the agent are only ever stored, never trusted: trimmed and cut to a safe length. */
+ export function cleanText(v: unknown, max: number): string | undefined {
+   if (typeof v !== 'string') return undefined;
+-  const t = v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
++  // Control characters (below space, and DEL) become spaces.
++  const t = [...v]
++    .map((ch) => (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? ' ' : ch))
++    .join('')
++    .trim();
+   return t ? t.slice(0, max) : undefined;
+ }
+ export function cleanCapabilities(v: unknown): string[] {
+diff --git a/supabase/functions/agent-auth/handler.ts b/supabase/functions/agent-auth/handler.ts
+index 3068b6e..375c413 100644
+--- a/supabase/functions/agent-auth/handler.ts
++++ b/supabase/functions/agent-auth/handler.ts
+@@ -4,9 +4,7 @@
+ import { isUuid, reply, agentLoginEmail, type Reply } from '../_shared/agent-logic.ts';
+ 
+ export type AuthDeps = {
+-  lookup(
+-    agentId: string,
+-  ): Promise<{
++  lookup(agentId: string): Promise<{
+     status: 'pending' | 'active' | 'revoked';
+     branch_id: string;
+     auth_user_id: string | null;
+-- 
+2.43.0
+

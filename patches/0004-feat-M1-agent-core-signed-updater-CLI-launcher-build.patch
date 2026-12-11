@@ -1,0 +1,2394 @@
+From a0fdae60e18bf45364e96c43ed85e5764ffea35b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 01:26:45 +0000
+Subject: [PATCH 04/13] feat(M1): agent core, signed updater, CLI, launcher,
+ build
+
+---
+ agent/package.json           |  24 +++
+ agent/scripts/build.mjs      |  33 ++++
+ agent/src/agent.ts           | 190 +++++++++++++++++++++++
+ agent/src/backoff.ts         |  26 ++++
+ agent/src/cli.ts             | 177 +++++++++++++++++++++
+ agent/src/cloud.ts           | 163 ++++++++++++++++++++
+ agent/src/config.ts          |  84 ++++++++++
+ agent/src/errors.ts          |  37 +++++
+ agent/src/handlers/index.ts  |   7 +
+ agent/src/handlers/ping.ts   |  17 +++
+ agent/src/heartbeat.ts       |  20 +++
+ agent/src/launcher.ts        |  45 ++++++
+ agent/src/log.ts             |  82 ++++++++++
+ agent/src/registry.ts        |  45 ++++++
+ agent/src/runner.ts          | 123 +++++++++++++++
+ agent/src/secrets.ts         | 110 +++++++++++++
+ agent/src/update/key.ts      |   5 +
+ agent/src/update/manifest.ts |  60 ++++++++
+ agent/src/update/semver.ts   |  20 +++
+ agent/src/update/state.ts    |  80 ++++++++++
+ agent/src/update/updater.ts  |  81 ++++++++++
+ agent/src/update/zip.ts      |  46 ++++++
+ agent/src/version.ts         |   6 +
+ agent/tsconfig.json          |   5 +
+ pnpm-lock.yaml               | 289 +++++++++++++++++++++++++++++++++++
+ pnpm-workspace.yaml          |   1 +
+ scripts/check-typography.mjs |   2 +-
+ 27 files changed, 1777 insertions(+), 1 deletion(-)
+ create mode 100644 agent/package.json
+ create mode 100644 agent/scripts/build.mjs
+ create mode 100644 agent/src/agent.ts
+ create mode 100644 agent/src/backoff.ts
+ create mode 100644 agent/src/cli.ts
+ create mode 100644 agent/src/cloud.ts
+ create mode 100644 agent/src/config.ts
+ create mode 100644 agent/src/errors.ts
+ create mode 100644 agent/src/handlers/index.ts
+ create mode 100644 agent/src/handlers/ping.ts
+ create mode 100644 agent/src/heartbeat.ts
+ create mode 100644 agent/src/launcher.ts
+ create mode 100644 agent/src/log.ts
+ create mode 100644 agent/src/registry.ts
+ create mode 100644 agent/src/runner.ts
+ create mode 100644 agent/src/secrets.ts
+ create mode 100644 agent/src/update/key.ts
+ create mode 100644 agent/src/update/manifest.ts
+ create mode 100644 agent/src/update/semver.ts
+ create mode 100644 agent/src/update/state.ts
+ create mode 100644 agent/src/update/updater.ts
+ create mode 100644 agent/src/update/zip.ts
+ create mode 100644 agent/src/version.ts
+ create mode 100644 agent/tsconfig.json
+
+diff --git a/agent/package.json b/agent/package.json
+new file mode 100644
+index 0000000..aa6c3a0
+--- /dev/null
++++ b/agent/package.json
+@@ -0,0 +1,24 @@
++{
++  "name": "@nkps/agent",
++  "version": "1.0.0",
++  "private": true,
++  "description": "NKPS Local Agent: a small Windows service that runs jobs sent from the portal",
++  "type": "module",
++  "engines": { "node": ">=22" },
++  "scripts": {
++    "typecheck": "tsc -p tsconfig.json",
++    "test": "vitest run",
++    "test:integration": "vitest run --config vitest.integration.config.ts",
++    "build": "node scripts/build.mjs",
++    "keygen": "tsx scripts/keygen.ts",
++    "release": "tsx scripts/release.ts"
++  },
++  "dependencies": {
++    "@supabase/supabase-js": "2",
++    "fflate": "^0.8.2"
++  },
++  "devDependencies": {
++    "@nkps/shared": "workspace:*",
++    "esbuild": "^0.25.0"
++  }
++}
+diff --git a/agent/scripts/build.mjs b/agent/scripts/build.mjs
+new file mode 100644
+index 0000000..da2bd9b
+--- /dev/null
++++ b/agent/scripts/build.mjs
+@@ -0,0 +1,33 @@
++// Bundles the agent into two plain files: launcher.cjs (what the service runs) and agent.js (the release).
++// Usage: node scripts/build.mjs  ->  dist/launcher.cjs, dist/release/agent.js, dist/release/package.json
++import { build } from 'esbuild';
++import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const root = join(dirname(fileURLToPath(import.meta.url)), '..');
++const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
++const keyFile = join(root, 'release-public-key.txt');
++const key = existsSync(keyFile) ? readFileSync(keyFile, 'utf8').trim() : '';
++const validKey = /^[A-Za-z0-9+/]{43}=$/.test(key); // 32 raw bytes as base64
++if (!validKey) console.warn('No release public key in agent/release-public-key.txt: this build will not install updates.');
++
++const common = {
++  bundle: true,
++  platform: 'node',
++  target: 'node22',
++  format: 'cjs',
++  minify: false,
++  legalComments: 'none',
++  logLevel: 'info',
++  define: {
++    __AGENT_VERSION__: JSON.stringify(pkg.version),
++    __UPDATE_PUBLIC_KEY__: JSON.stringify(validKey ? key : ''),
++  },
++};
++mkdirSync(join(root, 'dist/release'), { recursive: true });
++await build({ ...common, entryPoints: [join(root, 'src/cli.ts')], outfile: join(root, 'dist/release/agent.js') });
++await build({ ...common, entryPoints: [join(root, 'src/launcher.ts')], outfile: join(root, 'dist/launcher.cjs') });
++// Release folders sit outside any package.json, but say so explicitly so .js is always read as CommonJS.
++writeFileSync(join(root, 'dist/release/package.json'), JSON.stringify({ name: 'nkps-agent-release', version: pkg.version, type: 'commonjs' }));
++console.log(`built agent ${pkg.version}`);
+diff --git a/agent/src/agent.ts b/agent/src/agent.ts
+new file mode 100644
+index 0000000..9c7a4f8
+--- /dev/null
++++ b/agent/src/agent.ts
+@@ -0,0 +1,190 @@
++import { backoffDelay, sleep } from './backoff';
++import type { Cloud, RuntimeConfig } from './cloud';
++import { AgentRejectedError, messageOf } from './errors';
++import { collectStatus } from './heartbeat';
++import type { Logger } from './log';
++import type { HandlerRegistry } from './registry';
++import { JobRunner, type RunnerOptions } from './runner';
++
++export type UpdateOutcome = { status: 'up-to-date' | 'staged' | 'skipped' | 'rejected'; version?: string; reason?: string };
++
++export type AgentOptions = {
++  cloud: Cloud;
++  registry: HandlerRegistry;
++  log: Logger;
++  version: string;
++  /** Folder used to report free disk space. */
++  dataDir: string;
++  /** Looks for a signed update. Optional: without it the agent never updates itself. */
++  checkForUpdate?: () => Promise<UpdateOutcome>;
++  /** Called once, after the first successful report to the portal: this version is healthy. */
++  onHealthy?: () => void;
++  /** Multiplies the portal's "seconds" settings. 1000 in production; tests use a small number to run fast. */
++  msPerSecond?: number;
++  /** First update check this long after start, so a crash-looping new version never reaches it. */
++  updateFirstDelayMs?: number;
++  /** After the portal refuses the agent (revoked), look again this often. */
++  blockedRetryMs?: number;
++  runner?: Partial<RunnerOptions>;
++};
++
++export type StopReason = 'stopped' | 'update';
++type State = 'starting' | 'running' | 'blocked' | 'stopped';
++
++export class Agent {
++  private state: State = 'starting';
++  private cfg: RuntimeConfig | null = null;
++  private readonly stopper = new AbortController();
++  private readonly waker = { current: new AbortController() };
++  private pendingWake = false;
++  private stopReason: StopReason = 'stopped';
++  private healthyReported = false;
++  private readonly runner: JobRunner;
++  private readonly ms: number;
++
++  constructor(private readonly o: AgentOptions) {
++    this.ms = o.msPerSecond ?? 1000;
++    this.runner = new JobRunner({ cloud: o.cloud, registry: o.registry, log: o.log, version: o.version, ...o.runner });
++  }
++
++  getState(): State {
++    return this.state;
++  }
++
++  /** Runs until stop() or until an update is staged. */
++  async run(): Promise<StopReason> {
++    const { log } = this.o;
++    log.info('agent starting', { version: this.o.version, types: this.o.registry.types() });
++    await Promise.all([this.heartbeatLoop(), this.jobLoop(), this.updateLoop()]);
++    this.state = 'stopped';
++    await this.o.cloud.close().catch(() => undefined);
++    log.info('agent stopped', { reason: this.stopReason });
++    return this.stopReason;
++  }
++
++  /** Graceful stop: no new jobs; a running job gets a few seconds to finish, then is asked to stop (and will be retried). */
++  async stop(graceMs = 10_000): Promise<void> {
++    if (this.stopper.signal.aborted) return;
++    this.stopper.abort();
++    this.waker.current.abort();
++    if (this.runner.busy) {
++      await sleep(graceMs, undefined).then(() => this.runner.abortCurrent('shutdown'));
++    }
++  }
++
++  /** A job may have appeared: look now instead of waiting for the next poll. */
++  wake(): void {
++    this.pendingWake = true;
++    this.waker.current.abort();
++  }
++
++  private get stopping() {
++    return this.stopper.signal.aborted;
++  }
++
++  private async config(): Promise<RuntimeConfig> {
++    if (!this.cfg) this.cfg = await this.o.cloud.getConfig();
++    return this.cfg;
++  }
++  private seconds(name: 'heartbeat_seconds' | 'poll_seconds'): number {
++    return (this.cfg?.[name] ?? (name === 'poll_seconds' ? 30 : 60)) * this.ms;
++  }
++
++  /** Common handling for a failed round trip. Returns how long to wait before the next try. */
++  private onFailure(what: string, e: unknown, failures: number): number {
++    if (e instanceof AgentRejectedError) {
++      if (this.state !== 'blocked') this.o.log.error(`${e.message} The agent will not run jobs until it is paired again.`, { reason: e.reason });
++      this.state = 'blocked';
++      this.cfg = null;
++      return this.o.blockedRetryMs ?? 600_000;
++    }
++    const wait = backoffDelay(failures, { baseMs: Math.max(50, this.ms), maxMs: 300 * this.ms });
++    this.o.log.warn(`${what} failed; trying again later`, { error: messageOf(e), failures, wait_ms: wait });
++    return wait;
++  }
++
++  private async heartbeatLoop() {
++    let failures = 0;
++    while (!this.stopping) {
++      let wait: number;
++      try {
++        await this.config();
++        await this.o.cloud.heartbeat(await collectStatus(this.o.version, this.o.registry.types(), this.o.dataDir));
++        if (this.state !== 'running') this.o.log.info('connected to the portal');
++        this.state = 'running';
++        failures = 0;
++        if (!this.healthyReported) {
++          this.healthyReported = true;
++          this.o.onHealthy?.();
++        }
++        wait = this.seconds('heartbeat_seconds');
++      } catch (e) {
++        wait = this.onFailure('heartbeat', e, ++failures);
++      }
++      await sleep(wait, this.stopper.signal);
++    }
++  }
++
++  private async jobLoop() {
++    let failures = 0;
++    let unsubscribe: (() => void) | null = null;
++    while (!this.stopping) {
++      let wait: number;
++      try {
++        if (this.state === 'blocked' || !this.cfg) throw new Error('not connected yet');
++        if (!unsubscribe) {
++          unsubscribe = await this.o.cloud
++            .subscribe(() => this.wake(), (s) => this.o.log.debug('live updates', { status: s }))
++            .catch((e) => {
++              this.o.log.warn('live updates are not available; checking for jobs by polling', { error: messageOf(e) });
++              return () => undefined;
++            });
++        }
++        this.pendingWake = false;
++        let job;
++        const types = this.o.registry.types();
++        while (!this.stopping && (job = await this.o.cloud.claim(types))) await this.runner.run(job);
++        failures = 0;
++        wait = this.seconds('poll_seconds');
++      } catch (e) {
++        if (e instanceof Error && e.message === 'not connected yet') {
++          wait = Math.min(this.seconds('heartbeat_seconds'), 2000 * Math.max(1, this.ms / 1000));
++        } else {
++          wait = this.onFailure('checking for jobs', e, ++failures);
++        }
++      }
++      if (this.pendingWake) continue; // something arrived while we were busy
++      this.waker.current = new AbortController();
++      const stopSignal = this.stopper.signal;
++      await sleep(wait, AbortSignal.any([this.waker.current.signal, stopSignal]));
++    }
++    unsubscribe?.();
++  }
++
++  private async updateLoop() {
++    if (!this.o.checkForUpdate) return;
++    await sleep(this.o.updateFirstDelayMs ?? 300_000, this.stopper.signal);
++    while (!this.stopping) {
++      try {
++        if (this.state === 'running') {
++          const r = await this.o.checkForUpdate();
++          if (r.status === 'staged') {
++            this.o.log.info('update ready; restarting', { version: r.version });
++            // Never cut a running job short for an update.
++            while (this.runner.busy && !this.stopping) await sleep(1000, this.stopper.signal);
++            this.stopReason = 'update';
++            this.stopper.abort();
++            this.waker.current.abort();
++            return;
++          }
++          if (r.status === 'rejected') this.o.log.error('an update was refused', { reason: r.reason });
++        }
++      } catch (e) {
++        this.o.log.warn('update check failed', { error: messageOf(e) });
++      }
++      const hours = this.cfg?.update_check_hours ?? 24;
++      const base = hours * 3600_000 * (this.ms / 1000);
++      await sleep(base * (0.9 + Math.random() * 0.2), this.stopper.signal);
++    }
++  }
++}
+diff --git a/agent/src/backoff.ts b/agent/src/backoff.ts
+new file mode 100644
+index 0000000..fe30408
+--- /dev/null
++++ b/agent/src/backoff.ts
+@@ -0,0 +1,26 @@
++export type BackoffOptions = { baseMs?: number; maxMs?: number; jitter?: number; random?: () => number };
++
++/**
++ * Exponential backoff with jitter: 1 s, 2 s, 4 s ... capped at 5 minutes, each stretched or shrunk by up to 20 %
++ * so a whole school of agents never retries in the same second. `failures` counts from 1.
++ */
++export function backoffDelay(failures: number, o: BackoffOptions = {}): number {
++  const { baseMs = 1000, maxMs = 300_000, jitter = 0.2, random = Math.random } = o;
++  const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, Math.min(failures, 30) - 1));
++  const spread = exp * jitter * (random() * 2 - 1);
++  return Math.max(0, Math.round(Math.min(maxMs, exp + spread)));
++}
++
++/** A sleep that ends early when the signal aborts (never rejects). */
++export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
++  return new Promise((resolve) => {
++    if (signal?.aborted) return resolve();
++    const t = setTimeout(done, ms);
++    function done() {
++      clearTimeout(t);
++      signal?.removeEventListener('abort', done);
++      resolve();
++    }
++    signal?.addEventListener('abort', done, { once: true });
++  });
++}
+diff --git a/agent/src/cli.ts b/agent/src/cli.ts
+new file mode 100644
+index 0000000..c2090e6
+--- /dev/null
++++ b/agent/src/cli.ts
+@@ -0,0 +1,177 @@
++import { hostname } from 'node:os';
++import { Agent } from './agent';
++import { httpAuthenticator, SupabaseCloud, type Cloud } from './cloud';
++import { agentPaths, loadConfig, type AgentConfig } from './config';
++import { ConfigError, messageOf } from './errors';
++import { registerBuiltInHandlers } from './handlers';
++import { createLogger, type Logger } from './log';
++import { HandlerRegistry } from './registry';
++import { createSecretStore, type SecretStore } from './secrets';
++import { checkForUpdate } from './update/updater';
++import { UPDATE_PUBLIC_KEY } from './update/key';
++import { publicKeyFromBase64 } from './update/manifest';
++import { markHealthy, readState, writeState } from './update/state';
++import { UPDATE_EXIT_CODE } from './version';
++
++export type CliContext = {
++  home: string;
++  version: string;
++  out?: (line: string) => void;
++  fetchFn?: typeof fetch;
++  store?: SecretStore;
++  makeCloud?: (cfg: AgentConfig, log: Logger, creds: { agentId: string; credential: string }) => Cloud;
++  /** Overrides, for tests. */
++  updateKey?: string | null;
++  /** Install handlers for stop signals. Off in tests. */
++  handleSignals?: boolean;
++  console?: boolean;
++};
++
++const flag = (args: string[], name: string) => {
++  const i = args.indexOf(name);
++  return i >= 0 ? args[i + 1] : undefined;
++};
++
++const HELP = `NKPS Local Agent
++
++  run                     Run the agent (this is what the Windows service does)
++  register --code CODE    Pair this computer using the code shown in the portal
++  status                  Show whether this computer is paired and which version is installed
++  check-update            Look for a new signed release now
++  version                 Print the version
++`;
++
++export async function cli(argv: string[], ctx: CliContext): Promise<number> {
++  const out = ctx.out ?? ((l: string) => console.log(l));
++  const [command = 'run', ...rest] = argv;
++  try {
++    switch (command) {
++      case 'version':
++        out(ctx.version);
++        return 0;
++      case 'register':
++        return await register(rest, ctx, out);
++      case 'status':
++        return await status(ctx, out);
++      case 'check-update':
++        return await updateNow(ctx, out);
++      case 'run':
++        return await runAgent(ctx);
++      case 'help':
++      case '--help':
++        out(HELP);
++        return 0;
++      default:
++        out(`Unknown command “${command}”.\n\n${HELP}`);
++        return 2;
++    }
++  } catch (e) {
++    out(e instanceof ConfigError ? e.message : `Something went wrong: ${messageOf(e)}`);
++    return 1;
++  }
++}
++
++function secretStore(ctx: CliContext) {
++  return ctx.store ?? createSecretStore(agentPaths(ctx.home).credential);
++}
++
++async function register(args: string[], ctx: CliContext, out: (l: string) => void): Promise<number> {
++  const code = flag(args, '--code');
++  if (!code) {
++    out('Add the pairing code from the portal: register --code ABCDE-FGH23');
++    return 2;
++  }
++  const cfg = loadConfig(ctx.home);
++  const store = secretStore(ctx);
++  const fetchFn = ctx.fetchFn ?? fetch;
++  const res = await fetchFn(`${cfg.supabaseUrl}/functions/v1/agent-register`, {
++    method: 'POST',
++    headers: { 'Content-Type': 'application/json', apikey: cfg.supabaseAnonKey },
++    body: JSON.stringify({ pairing_code: code, hostname: hostname(), version: ctx.version, capabilities: registerBuiltInHandlers(new HandlerRegistry()).types() }),
++    signal: AbortSignal.timeout(30_000),
++  }).catch((e) => {
++    throw new ConfigError(`Cannot reach the portal: ${messageOf(e)}`);
++  });
++  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
++  if (res.status !== 201 || typeof body.credential !== 'string') {
++    out(typeof body.error === 'string' ? body.error : `Pairing failed (${res.status}).`);
++    return 1;
++  }
++  await store.save({
++    agentId: String(body.agent_id),
++    branchId: String(body.branch_id),
++    name: String(body.name),
++    credential: body.credential,
++    registeredAt: new Date().toISOString(),
++  });
++  out(`Paired as “${String(body.name)}”. The agent will show as Online in the portal within a minute or two once the service is running.`);
++  return 0;
++}
++
++async function status(ctx: CliContext, out: (l: string) => void): Promise<number> {
++  const paths = agentPaths(ctx.home);
++  const creds = await secretStore(ctx).load().catch(() => null);
++  const state = readState(paths.state);
++  out(`Version:  ${ctx.version}`);
++  out(`Paired:   ${creds ? `yes, as “${creds.name}”` : 'no'}`);
++  if (state) out(`Release:  ${state.current}${state.state === 'trial' ? ' (new, not yet confirmed)' : ''}${state.previous ? `, previous ${state.previous}` : ''}`);
++  return creds ? 0 : 1;
++}
++
++function updater(ctx: CliContext, cfg: AgentConfig, log: Logger) {
++  const keyText = ctx.updateKey === undefined ? UPDATE_PUBLIC_KEY : ctx.updateKey;
++  if (!cfg.releaseBaseUrl || !keyText) return undefined;
++  const publicKey = publicKeyFromBase64(keyText);
++  return () => checkForUpdate({ baseUrl: cfg.releaseBaseUrl as string, publicKey, currentVersion: ctx.version, paths: agentPaths(ctx.home), log, fetchFn: ctx.fetchFn });
++}
++
++async function updateNow(ctx: CliContext, out: (l: string) => void): Promise<number> {
++  const cfg = loadConfig(ctx.home);
++  const check = updater(ctx, cfg, createLogger({ dir: agentPaths(ctx.home).logs }));
++  if (!check) {
++    out('Updates are switched off on this computer (no release address or no signing key).');
++    return 1;
++  }
++  const r = await check();
++  out(r.status === 'staged' ? `Version ${r.version} is ready. Restart the service to use it.` : `${r.status}${r.reason ? `: ${r.reason}` : ''}`);
++  return r.status === 'rejected' ? 1 : 0;
++}
++
++async function runAgent(ctx: CliContext): Promise<number> {
++  const paths = agentPaths(ctx.home);
++  const cfg = loadConfig(ctx.home);
++  const log = createLogger({ dir: paths.logs, level: cfg.logLevel, stdout: ctx.console ?? false });
++  const creds = await secretStore(ctx).load();
++  if (!creds) {
++    log.error('This computer is not paired. Run: register --code <code from the portal>');
++    return 2;
++  }
++  log.addSecret(creds.credential);
++
++  const registry = registerBuiltInHandlers(new HandlerRegistry());
++  const cloud = ctx.makeCloud ? ctx.makeCloud(cfg, log, creds) : new SupabaseCloud(cfg, httpAuthenticator(cfg, creds, ctx.fetchFn), log);
++  const agent = new Agent({
++    cloud,
++    registry,
++    log,
++    version: ctx.version,
++    dataDir: paths.home,
++    checkForUpdate: updater(ctx, cfg, log),
++    onHealthy: () => {
++      const s = readState(paths.state);
++      if (s) writeState(paths.state, markHealthy(s));
++    },
++  });
++
++  if (ctx.handleSignals !== false) {
++    const stop = (sig: string) => {
++      log.info('stop requested', { signal: sig });
++      void agent.stop();
++    };
++    for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP'] as const) process.on(sig, () => stop(sig));
++  }
++  process.on('unhandledRejection', (e) => log.error('unexpected error', { error: messageOf(e) }));
++
++  const reason = await agent.run();
++  return reason === 'update' ? UPDATE_EXIT_CODE : 0;
++}
+diff --git a/agent/src/cloud.ts b/agent/src/cloud.ts
+new file mode 100644
+index 0000000..3574de0
+--- /dev/null
++++ b/agent/src/cloud.ts
+@@ -0,0 +1,163 @@
++import { createClient } from '@supabase/supabase-js';
++import type { AgentConfig } from './config';
++import { AgentRejectedError, CloudError, CloudUnavailableError, messageOf } from './errors';
++import type { HeartbeatStatus } from './heartbeat';
++import type { Logger } from './log';
++import type { Job } from './registry';
++import type { StoredCredential } from './secrets';
++
++export type Session = { accessToken: string; /** epoch seconds */ expiresAt: number; agentId: string; branchId: string };
++export type Authenticator = () => Promise<Session>;
++
++/** Values the portal's settings give the agent (core.agent_config). */
++export type RuntimeConfig = { agent_id: string; branch_id: string; name: string; heartbeat_seconds: number; poll_seconds: number; update_check_hours: number };
++
++export type Outcome = 'running' | 'done' | 'failed' | 'cancelled';
++export type ReportExtra = { result?: unknown; error?: string; retry?: boolean };
++
++/** Everything the agent needs from the cloud. The real one is SupabaseCloud; tests use fakes. */
++export interface Cloud {
++  heartbeat(status: HeartbeatStatus): Promise<void>;
++  getConfig(): Promise<RuntimeConfig>;
++  claim(types: string[]): Promise<Job | null>;
++  report(jobId: string, outcome: Outcome, extra?: ReportExtra): Promise<{ status: string; ignored?: boolean }>;
++  jobState(jobId: string): Promise<{ status: string; cancel_requested: boolean } | null>;
++  /** Tells the agent when a job may have appeared. Polling still runs, so a missed event only costs seconds. */
++  subscribe(onChange: () => void, onStatus?: (status: string) => void): Promise<() => void>;
++  close(): Promise<void>;
++}
++
++/** Asks the agent-auth Edge Function for a short-lived access token. */
++export function httpAuthenticator(cfg: AgentConfig, creds: Pick<StoredCredential, 'agentId' | 'credential'>, fetchFn: typeof fetch = fetch): Authenticator {
++  return async () => {
++    let res: Response;
++    try {
++      res = await fetchFn(`${cfg.supabaseUrl}/functions/v1/agent-auth`, {
++        method: 'POST',
++        headers: { 'Content-Type': 'application/json', apikey: cfg.supabaseAnonKey },
++        body: JSON.stringify({ agent_id: creds.agentId, credential: creds.credential }),
++        signal: AbortSignal.timeout(20_000),
++      });
++    } catch (e) {
++      throw new CloudUnavailableError(`Cannot reach the portal: ${messageOf(e)}`);
++    }
++    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
++    if (res.status === 403 && body.code === 'revoked') throw new AgentRejectedError('revoked');
++    if (res.status === 401) throw new AgentRejectedError('unauthorized');
++    if (!res.ok || typeof body.access_token !== 'string') throw new CloudUnavailableError(`Sign-in failed (${res.status}).`);
++    return {
++      accessToken: body.access_token,
++      expiresAt: Number(body.expires_at) || Math.floor(Date.now() / 1000) + Number(body.expires_in || 3600),
++      agentId: String(body.agent_id),
++      branchId: String(body.branch_id),
++    };
++  };
++}
++
++type DbError = { code?: string; message?: string };
++
++function makeClient(cfg: AgentConfig, token: () => string) {
++  return createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
++    db: { schema: 'core' },
++    auth: { persistSession: false, autoRefreshToken: false },
++    accessToken: async () => token(),
++    realtime: { params: { eventsPerSecond: 5 } },
++  });
++}
++const RENEW_BEFORE_SECONDS = 300;
++
++export class SupabaseCloud implements Cloud {
++  private session: Session | null = null;
++  private authInFlight: Promise<Session> | null = null;
++  private readonly sb: ReturnType<typeof makeClient>;
++
++  constructor(
++    cfg: AgentConfig,
++    private readonly authenticate: Authenticator,
++    private readonly log: Logger,
++    private readonly now: () => number = () => Date.now(),
++  ) {
++    this.sb = makeClient(cfg, () => this.session?.accessToken ?? cfg.supabaseAnonKey);
++  }
++
++  /** One sign-in at a time; renewed five minutes before it runs out. */
++  private async token(force = false): Promise<void> {
++    const fresh = this.session && this.session.expiresAt - this.now() / 1000 > RENEW_BEFORE_SECONDS;
++    if (fresh && !force) return;
++    this.authInFlight ??= this.authenticate().finally(() => (this.authInFlight = null));
++    this.session = await this.authInFlight;
++    this.log.debug('signed in', { expires_at: this.session.expiresAt });
++    await this.sb.realtime.setAuth(this.session.accessToken).catch(() => undefined);
++  }
++
++  private fail(e: DbError): never {
++    if (e.code === '42501') throw new AgentRejectedError('revoked');
++    if (!e.code) throw new CloudUnavailableError(e.message || 'No answer from the portal.'); // network errors carry no SQL code
++    throw new CloudError(e.message || 'The portal refused the request.', e.code);
++  }
++  private expired(e: DbError) {
++    return e.code === 'PGRST301' || e.code === 'PGRST303' || /jwt expired/i.test(e.message ?? '');
++  }
++
++  private async rpc<T>(name: string, args?: Record<string, unknown>): Promise<T | null> {
++    await this.token();
++    let res = await this.sb.rpc(name, args);
++    if (res.error && this.expired(res.error)) {
++      await this.token(true);
++      res = await this.sb.rpc(name, args);
++    }
++    if (res.error) this.fail(res.error);
++    return (res.data ?? null) as T | null;
++  }
++
++  async heartbeat(s: HeartbeatStatus): Promise<void> {
++    await this.rpc('agent_heartbeat', {
++      p_hostname: s.hostname,
++      p_version: s.version,
++      p_capabilities: s.capabilities,
++      p_free_disk_bytes: s.free_disk_bytes,
++    });
++  }
++
++  async getConfig(): Promise<RuntimeConfig> {
++    const c = await this.rpc<RuntimeConfig>('agent_config');
++    if (!c) throw new CloudError('The portal sent no settings.');
++    return c;
++  }
++
++  claim(types: string[]): Promise<Job | null> {
++    return this.rpc<Job>('claim_agent_job', { p_types: types });
++  }
++
++  async report(jobId: string, outcome: Outcome, extra: ReportExtra = {}) {
++    const r = await this.rpc<{ status: string; ignored?: boolean }>('report_agent_job', {
++      p_job_id: jobId,
++      p_outcome: outcome,
++      p_result: extra.result ?? null,
++      p_error: extra.error ?? null,
++      p_retry: extra.retry ?? false,
++    });
++    return r ?? { status: 'unknown' };
++  }
++
++  async jobState(jobId: string) {
++    await this.token();
++    const { data, error } = await this.sb.from('agent_jobs').select('status, cancel_requested').eq('id', jobId).maybeSingle();
++    if (error) this.fail(error);
++    return (data as { status: string; cancel_requested: boolean } | null) ?? null;
++  }
++
++  async subscribe(onChange: () => void, onStatus?: (s: string) => void): Promise<() => void> {
++    await this.token();
++    const s = this.session as Session;
++    const channel = this.sb
++      .channel(`agent-jobs-${s.agentId}`)
++      .on('postgres_changes', { event: '*', schema: 'core', table: 'agent_jobs', filter: `branch_id=eq.${s.branchId}` }, () => onChange())
++      .subscribe((status) => onStatus?.(status));
++    return () => void this.sb.removeChannel(channel);
++  }
++
++  async close(): Promise<void> {
++    await this.sb.removeAllChannels();
++  }
++}
+diff --git a/agent/src/config.ts b/agent/src/config.ts
+new file mode 100644
+index 0000000..306046c
+--- /dev/null
++++ b/agent/src/config.ts
+@@ -0,0 +1,84 @@
++import { readFileSync } from 'node:fs';
++import { join } from 'node:path';
++import { ConfigError } from './errors';
++
++export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
++
++/** config.json: the only settings kept on the computer. Everything else (timings, limits) comes from the portal's settings. */
++export type AgentConfig = {
++  supabaseUrl: string;
++  supabaseAnonKey: string;
++  /** Where latest.json and the signed update packages are published. Empty: updates are off. */
++  releaseBaseUrl: string | null;
++  logLevel: LogLevel;
++};
++
++export function resolveHome(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string {
++  if (env.NKPS_AGENT_HOME) return env.NKPS_AGENT_HOME;
++  if (platform === 'win32') return join(env.ProgramData ?? 'C:\\ProgramData', 'NKPS-Agent');
++  return join(env.HOME ?? '/tmp', '.nkps-agent'); // development only; the agent is a Windows service
++}
++
++export const agentPaths = (home: string) => ({
++  home,
++  config: join(home, 'config.json'),
++  credential: join(home, 'credential.json'),
++  logs: join(home, 'logs'),
++  releases: join(home, 'releases'),
++  state: join(home, 'release-state.json'),
++  tmp: join(home, 'tmp'),
++});
++export type AgentPaths = ReturnType<typeof agentPaths>;
++
++const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
++
++function httpsUrl(value: unknown, field: string, { allowEmpty = false } = {}): string | null {
++  if (value === undefined || value === null || value === '') {
++    if (allowEmpty) return null;
++    throw new ConfigError(`config.json: “${field}” is missing.`);
++  }
++  if (typeof value !== 'string') throw new ConfigError(`config.json: “${field}” must be a web address.`);
++  let u: URL;
++  try {
++    u = new URL(value);
++  } catch {
++    throw new ConfigError(`config.json: “${field}” is not a valid web address.`);
++  }
++  // Plain http is accepted for this computer only (development and tests). Everything else must be https.
++  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && LOCAL.test(u.host))) {
++    throw new ConfigError(`config.json: “${field}” must start with https://.`);
++  }
++  return value.replace(/\/+$/, '');
++}
++
++export function parseConfig(raw: unknown): AgentConfig {
++  if (typeof raw !== 'object' || raw === null) throw new ConfigError('config.json is not valid.');
++  const r = raw as Record<string, unknown>;
++  const key = r.supabaseAnonKey;
++  if (typeof key !== 'string' || key.trim().length < 8) throw new ConfigError('config.json: “supabaseAnonKey” is missing.');
++  const level = r.logLevel ?? 'info';
++  if (level !== 'debug' && level !== 'info' && level !== 'warn' && level !== 'error') {
++    throw new ConfigError('config.json: “logLevel” must be debug, info, warn or error.');
++  }
++  return {
++    supabaseUrl: httpsUrl(r.supabaseUrl, 'supabaseUrl') as string,
++    supabaseAnonKey: key.trim(),
++    releaseBaseUrl: httpsUrl(r.releaseBaseUrl, 'releaseBaseUrl', { allowEmpty: true }),
++    logLevel: level,
++  };
++}
++
++export function loadConfig(home: string): AgentConfig {
++  let text: string;
++  try {
++    text = readFileSync(agentPaths(home).config, 'utf8');
++  } catch {
++    throw new ConfigError(`No config.json in ${home}. Run the installer again.`);
++  }
++  try {
++    return parseConfig(JSON.parse(text.replace(/^\uFEFF/, ''))); // PowerShell may write a byte-order mark
++  } catch (e) {
++    if (e instanceof ConfigError) throw e;
++    throw new ConfigError('config.json is not valid JSON.');
++  }
++}
+diff --git a/agent/src/errors.ts b/agent/src/errors.ts
+new file mode 100644
+index 0000000..cdab87e
+--- /dev/null
++++ b/agent/src/errors.ts
+@@ -0,0 +1,37 @@
++/** Throw from a job handler when trying again cannot help (bad input, file missing). The job fails at once. */
++export class PermanentError extends Error {
++  override name = 'PermanentError';
++}
++
++/** The portal refused this agent: revoked by IT Admin, or its credential is no longer valid. Retrying will not help. */
++export class AgentRejectedError extends Error {
++  override name = 'AgentRejectedError';
++  constructor(
++    public readonly reason: 'revoked' | 'unauthorized',
++    message?: string,
++  ) {
++    super(message ?? (reason === 'revoked' ? 'This agent was revoked by IT Admin.' : 'This agent is not registered.'));
++  }
++}
++
++/** No answer from the cloud (offline, DNS, timeout, server busy). Retrying later is the right response. */
++export class CloudUnavailableError extends Error {
++  override name = 'CloudUnavailableError';
++}
++
++/** The cloud answered with an error about this request (not a network problem). */
++export class CloudError extends Error {
++  override name = 'CloudError';
++  constructor(
++    message: string,
++    public readonly code?: string,
++  ) {
++    super(message);
++  }
++}
++
++export class ConfigError extends Error {
++  override name = 'ConfigError';
++}
++
++export const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+diff --git a/agent/src/handlers/index.ts b/agent/src/handlers/index.ts
+new file mode 100644
+index 0000000..83d20ea
+--- /dev/null
++++ b/agent/src/handlers/index.ts
+@@ -0,0 +1,7 @@
++import { HandlerRegistry } from '../registry';
++import { ping } from './ping';
++
++/** Every handler this build knows. Later milestones add their own line here (print.pdf, whatsapp.send, ...). */
++export function registerBuiltInHandlers(registry: HandlerRegistry): HandlerRegistry {
++  return registry.register('ping', ping);
++}
+diff --git a/agent/src/handlers/ping.ts b/agent/src/handlers/ping.ts
+new file mode 100644
+index 0000000..3403c1f
+--- /dev/null
++++ b/agent/src/handlers/ping.ts
+@@ -0,0 +1,17 @@
++import { hostname } from 'node:os';
++import type { Handler } from '../registry';
++
++/** Proves the whole loop works: portal, database, agent, and back. Also reports a few health numbers. */
++export const ping: Handler = async (payload, ctx) => {
++  const sentAt = typeof payload === 'object' && payload !== null ? (payload as { sent_at?: unknown }).sent_at : undefined;
++  return {
++    pong: true,
++    received_at: new Date().toISOString(),
++    echo_sent_at: typeof sentAt === 'string' ? sentAt : null,
++    agent_version: ctx.agent.version,
++    hostname: hostname(),
++    node: process.version,
++    uptime_seconds: Math.round(process.uptime()),
++    memory_mb: Math.round(process.memoryUsage().rss / 1048576),
++  };
++};
+diff --git a/agent/src/heartbeat.ts b/agent/src/heartbeat.ts
+new file mode 100644
+index 0000000..de6a27a
+--- /dev/null
++++ b/agent/src/heartbeat.ts
+@@ -0,0 +1,20 @@
++import { statfs } from 'node:fs/promises';
++import { hostname } from 'node:os';
++
++export type HeartbeatStatus = {
++  hostname: string;
++  version: string;
++  capabilities: string[];
++  free_disk_bytes: number | null;
++};
++
++export async function collectStatus(version: string, capabilities: string[], diskPath: string): Promise<HeartbeatStatus> {
++  let free: number | null = null;
++  try {
++    const s = await statfs(diskPath);
++    free = Number(s.bavail) * Number(s.bsize);
++  } catch {
++    /* unknown is fine; the portal shows a dash */
++  }
++  return { hostname: hostname(), version, capabilities, free_disk_bytes: free };
++}
+diff --git a/agent/src/launcher.ts b/agent/src/launcher.ts
+new file mode 100644
+index 0000000..ebfb716
+--- /dev/null
++++ b/agent/src/launcher.ts
+@@ -0,0 +1,45 @@
++// The only file the service runs directly. It picks which release folder to run, counts trial starts so a
++// broken update rolls back by itself, then hands over to that release's agent.js.
++import { existsSync } from 'node:fs';
++import { join } from 'node:path';
++import { agentPaths, resolveHome } from './config';
++import { createLogger } from './log';
++import { beginStart, newestRelease, readState, writeState, type ReleaseState } from './update/state';
++
++async function main(): Promise<void> {
++  const home = resolveHome();
++  const paths = agentPaths(home);
++  const log = createLogger({ dir: paths.logs, stdout: true });
++  const argv = process.argv.slice(2);
++  const isService = argv.length === 0 || argv[0] === 'run';
++
++  let state = readState(paths.state);
++  if (!state) {
++    const v = newestRelease(paths.releases);
++    if (!v) {
++      log.error('No agent release is installed. Run the installer again.', { releases: paths.releases });
++      process.exit(3);
++    }
++    state = { current: v, previous: null, state: 'ok', starts: 0, bad: [] } satisfies ReleaseState;
++  }
++  if (isService) {
++    const begun = beginStart(state);
++    state = begun.state;
++    if (begun.rolledBackFrom) log.error('The new version kept failing to start; going back to the previous one', { bad: begun.rolledBackFrom, now: state.current });
++    writeState(paths.state, state);
++  }
++
++  const entry = join(paths.releases, state.current, 'agent.js');
++  if (!existsSync(entry)) {
++    log.error('The release folder is missing', { entry });
++    process.exit(3);
++  }
++  // eslint-disable-next-line @typescript-eslint/no-require-imports
++  const mod = require(entry) as { cli: (argv: string[], ctx: { home: string; version: string; console?: boolean }) => Promise<number> };
++  process.exit(await mod.cli(argv, { home, version: state.current, console: true }));
++}
++
++main().catch((e) => {
++  console.error(e);
++  process.exit(1);
++});
+diff --git a/agent/src/log.ts b/agent/src/log.ts
+new file mode 100644
+index 0000000..bbcef17
+--- /dev/null
++++ b/agent/src/log.ts
+@@ -0,0 +1,82 @@
++import { appendFileSync, mkdirSync, renameSync, rmSync, statSync, existsSync } from 'node:fs';
++import { join } from 'node:path';
++import type { LogLevel } from './config';
++
++export type Logger = {
++  debug(msg: string, meta?: Record<string, unknown>): void;
++  info(msg: string, meta?: Record<string, unknown>): void;
++  warn(msg: string, meta?: Record<string, unknown>): void;
++  error(msg: string, meta?: Record<string, unknown>): void;
++  /** Anything registered here is replaced by [hidden] wherever it would be written. */
++  addSecret(value: string): void;
++};
++
++const ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
++const SECRET_KEY = /pass|secret|token|credential|authorization|apikey|api_key|cookie/i;
++
++export type LoggerOptions = {
++  dir?: string;
++  level?: LogLevel;
++  /** Rotate when the file would grow past this size. */
++  maxBytes?: number;
++  /** How many rotated files to keep (agent.log.1 ... agent.log.N). */
++  keep?: number;
++  stdout?: boolean;
++  now?: () => Date;
++};
++
++/** JSON-lines log file with size-based rotation. Writes are synchronous: a crash never loses the last line. */
++export function createLogger(o: LoggerOptions = {}): Logger {
++  const { dir, level = 'info', maxBytes = 5 * 1024 * 1024, keep = 5, stdout = false, now = () => new Date() } = o;
++  const file = dir ? join(dir, 'agent.log') : null;
++  if (dir) mkdirSync(dir, { recursive: true });
++  const secrets = new Set<string>();
++
++  const hide = (text: string) => {
++    let out = text;
++    for (const s of secrets) out = out.split(s).join('[hidden]');
++    return out;
++  };
++  const clean = (v: unknown, depth = 0): unknown => {
++    if (typeof v === 'string') return hide(v);
++    if (v instanceof Error) return hide(v.message);
++    if (v === null || typeof v !== 'object') return v;
++    if (depth > 3) return '[…]';
++    if (Array.isArray(v)) return v.slice(0, 20).map((x) => clean(x, depth + 1));
++    return Object.fromEntries(
++      Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, SECRET_KEY.test(k) ? '[hidden]' : clean(x, depth + 1)]),
++    );
++  };
++
++  function rotate(incoming: number) {
++    if (!file || !existsSync(file)) return;
++    if (statSync(file).size + incoming <= maxBytes) return;
++    rmSync(`${file}.${keep}`, { force: true });
++    for (let i = keep - 1; i >= 1; i--) if (existsSync(`${file}.${i}`)) renameSync(`${file}.${i}`, `${file}.${i + 1}`);
++    renameSync(file, `${file}.1`);
++  }
++
++  function write(lvl: LogLevel, msg: string, meta?: Record<string, unknown>) {
++    if (ORDER[lvl] < ORDER[level]) return;
++    const line = JSON.stringify({ t: now().toISOString(), level: lvl, msg: hide(msg), ...(meta ? (clean(meta) as object) : {}) }) + '\n';
++    if (file) {
++      try {
++        rotate(Buffer.byteLength(line));
++        appendFileSync(file, line);
++      } catch {
++        /* a full disk must never stop the agent */
++      }
++    }
++    if (stdout) (lvl === 'error' || lvl === 'warn' ? process.stderr : process.stdout).write(line);
++  }
++
++  return {
++    debug: (m, x) => write('debug', m, x),
++    info: (m, x) => write('info', m, x),
++    warn: (m, x) => write('warn', m, x),
++    error: (m, x) => write('error', m, x),
++    addSecret: (v) => v && v.length >= 6 && secrets.add(v),
++  };
++}
++
++export const silentLogger: Logger = { debug() {}, info() {}, warn() {}, error() {}, addSecret() {} };
+diff --git a/agent/src/registry.ts b/agent/src/registry.ts
+new file mode 100644
+index 0000000..cab87de
+--- /dev/null
++++ b/agent/src/registry.ts
+@@ -0,0 +1,45 @@
++import type { Logger } from './log';
++
++/** A job as the agent receives it from core.claim_agent_job. */
++export type Job = {
++  id: string;
++  branch_id: string;
++  type: string;
++  payload: unknown;
++  attempts: number;
++  max_attempts: number;
++  timeout_seconds: number;
++  cancel_requested?: boolean;
++};
++
++export type HandlerContext = {
++  job: Job;
++  /** Aborts on timeout, on a cancel from the portal, and when the agent shuts down. Handlers should stop promptly. */
++  signal: AbortSignal;
++  log: Logger;
++  agent: { version: string; hostname: string };
++};
++/** Returns the job's result (JSON, under 60 KB). Throw PermanentError when trying again cannot help. */
++export type Handler = (payload: unknown, ctx: HandlerContext) => Promise<unknown>;
++
++const TYPE = /^[a-z][a-z0-9_.]{1,60}$/;
++
++export class HandlerRegistry {
++  private readonly handlers = new Map<string, Handler>();
++  register(type: string, fn: Handler): this {
++    if (!TYPE.test(type)) throw new Error(`Invalid job type “${type}”.`);
++    if (this.handlers.has(type)) throw new Error(`A handler for “${type}” is already registered.`);
++    this.handlers.set(type, fn);
++    return this;
++  }
++  get(type: string): Handler | undefined {
++    return this.handlers.get(type);
++  }
++  types(): string[] {
++    return [...this.handlers.keys()].sort();
++  }
++}
++
++/** The registry the running agent uses. Later milestones call registerHandler('print.pdf', ...) from their own files. */
++export const defaultRegistry = new HandlerRegistry();
++export const registerHandler = (type: string, fn: Handler) => defaultRegistry.register(type, fn);
+diff --git a/agent/src/runner.ts b/agent/src/runner.ts
+new file mode 100644
+index 0000000..3714ddd
+--- /dev/null
++++ b/agent/src/runner.ts
+@@ -0,0 +1,123 @@
++import { hostname } from 'node:os';
++import type { Cloud, Outcome } from './cloud';
++import { AgentRejectedError, PermanentError, messageOf } from './errors';
++import type { Logger } from './log';
++import type { HandlerRegistry, Job } from './registry';
++import { sleep } from './backoff';
++
++type Why = 'timeout' | 'cancel' | 'shutdown';
++export type RunResult = { jobId: string; outcome: 'done' | 'failed' | 'cancelled'; retry: boolean; error?: string };
++
++export type RunnerOptions = {
++  cloud: Cloud;
++  registry: HandlerRegistry;
++  log: Logger;
++  version: string;
++  /** How often a running job is checked for a cancel request. */
++  cancelPollMs?: number;
++  /** Stop this long before the server's own time limit, so the agent can report first. */
++  timeoutMarginMs?: number;
++  /** Largest result the portal accepts is 64 KB; stay under it. */
++  maxResultBytes?: number;
++};
++
++/** Runs one job at a time: reports progress, enforces the time limit, honours cancel and shutdown, reports the result. */
++export class JobRunner {
++  private current: { jobId: string; abort: (reason: string) => void } | null = null;
++  constructor(private readonly o: RunnerOptions) {}
++
++  get busy(): boolean {
++    return this.current !== null;
++  }
++
++  /** Ask the running job (if any) to stop, for example because the agent is shutting down. */
++  abortCurrent(reason: string): void {
++    this.current?.abort(reason);
++  }
++
++  async run(job: Job): Promise<RunResult> {
++    const { cloud, registry, log } = this.o;
++    const jlog = (msg: string, extra: Record<string, unknown> = {}) => log.info(msg, { job: job.id, type: job.type, attempt: job.attempts, ...extra });
++    const handler = registry.get(job.type);
++    if (!handler) {
++      // Cannot happen when claiming by our own types, but never leave a job hanging.
++      return this.finish(job, 'failed', { error: `This agent cannot run “${job.type}” jobs.`, retry: false });
++    }
++
++    const ac = new AbortController();
++    let reason = null as Why | null;
++    const abort = (r: string) => {
++      if (!reason) {
++        reason = r as Why;
++        ac.abort(new Error(r));
++      }
++    };
++    this.current = { jobId: job.id, abort };
++
++    const margin = this.o.timeoutMarginMs ?? 2000;
++    const timeoutMs = Math.max(1000, job.timeout_seconds * 1000 - margin);
++    const timer = setTimeout(() => abort('timeout'), timeoutMs);
++
++    // Cancel watcher: starts after a moment, so quick jobs never cost an extra request.
++    const cancelEvery = this.o.cancelPollMs ?? 2000;
++    const watcher = new AbortController();
++    void (async () => {
++      await sleep(Math.min(1000, cancelEvery), watcher.signal);
++      while (!watcher.signal.aborted && !ac.signal.aborted) {
++        try {
++          const s = await cloud.jobState(job.id);
++          if (s?.cancel_requested || (s && s.status !== 'claimed' && s.status !== 'running')) abort('cancel');
++        } catch {
++          /* a missed check is fine; the next one will do */
++        }
++        await sleep(cancelEvery, watcher.signal);
++      }
++    })();
++
++    try {
++      await this.safeReport(job, 'running');
++      jlog('job started');
++      const result = await Promise.race([
++        handler(job.payload, { job, signal: ac.signal, log, agent: { version: this.o.version, hostname: hostname() } }),
++        new Promise<never>((_, reject) => ac.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
++      ]);
++      const size = Buffer.byteLength(JSON.stringify(result ?? null));
++      if (size > (this.o.maxResultBytes ?? 60_000)) {
++        return await this.finish(job, 'failed', { error: 'The job produced too large a result.', retry: false });
++      }
++      jlog('job done');
++      return await this.finish(job, 'done', { result: result ?? null });
++    } catch (e) {
++      if (reason === 'cancel') return await this.finish(job, 'cancelled', { error: 'Stopped on request.' });
++      if (reason === 'timeout') return await this.finish(job, 'failed', { error: `Took longer than ${job.timeout_seconds} seconds.`, retry: true });
++      if (reason === 'shutdown') return await this.finish(job, 'failed', { error: 'The agent was stopped; the job will run again.', retry: true });
++      const permanent = e instanceof PermanentError;
++      log.warn('job failed', { job: job.id, type: job.type, error: messageOf(e), permanent });
++      return await this.finish(job, 'failed', { error: messageOf(e).slice(0, 500), retry: !permanent });
++    } finally {
++      clearTimeout(timer);
++      watcher.abort();
++      this.current = null;
++    }
++  }
++
++  private async finish(job: Job, outcome: 'done' | 'failed' | 'cancelled', extra: { result?: unknown; error?: string; retry?: boolean }): Promise<RunResult> {
++    await this.safeReport(job, outcome, extra, 3);
++    return { jobId: job.id, outcome, retry: extra.retry ?? false, error: extra.error };
++  }
++
++  /** Reports with a few quick retries. If it still fails, the server's own timeout puts the job back in the queue. */
++  private async safeReport(job: Job, outcome: Outcome, extra: { result?: unknown; error?: string; retry?: boolean } = {}, tries = 1) {
++    for (let i = 1; i <= tries; i++) {
++      try {
++        const r = await this.o.cloud.report(job.id, outcome, extra);
++        if (r.ignored) this.o.log.info('job was already closed by the portal', { job: job.id, status: r.status });
++        return;
++      } catch (e) {
++        if (e instanceof AgentRejectedError) throw e;
++        this.o.log.warn('could not report job', { job: job.id, outcome, try: i, error: messageOf(e) });
++        if (i < tries) await sleep(500 * i);
++      }
++    }
++  }
++}
+diff --git a/agent/src/secrets.ts b/agent/src/secrets.ts
+new file mode 100644
+index 0000000..34b54a6
+--- /dev/null
++++ b/agent/src/secrets.ts
+@@ -0,0 +1,110 @@
++import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
++import { dirname } from 'node:path';
++import { spawn } from 'node:child_process';
++import { ConfigError } from './errors';
++
++/** What the computer remembers after pairing. The credential is the agent's long-lived password. */
++export type StoredCredential = { agentId: string; branchId: string; name: string; credential: string; registeredAt: string };
++
++export interface SecretStore {
++  save(c: StoredCredential): Promise<void>;
++  load(): Promise<StoredCredential | null>;
++}
++
++type FileEnvelope = { v: 1; scheme: 'dpapi-machine' | 'plain-dev'; data: string };
++
++/** Runs a PowerShell script with the given text on stdin and returns what it prints. Replaceable in tests. */
++export type PowerShellRunner = (script: string, stdin: string) => Promise<string>;
++
++export const defaultPowerShell: PowerShellRunner = (script, stdin) =>
++  new Promise((resolve, reject) => {
++    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
++      windowsHide: true,
++    });
++    let out = '';
++    let err = '';
++    ps.stdout.on('data', (d) => (out += d));
++    ps.stderr.on('data', (d) => (err += d));
++    ps.on('error', reject);
++    ps.on('close', (code) => (code === 0 ? resolve(out.trim()) : reject(new Error(`PowerShell failed (${code}): ${err.trim().slice(0, 200)}`))));
++    ps.stdin.end(stdin);
++  });
++
++// The secret travels on stdin, never on the command line (command lines are visible to other programs).
++// LocalMachine scope: the installer (an administrator) and the service account can both read it, other computers cannot.
++const ENTROPY = 'NKPS-Agent-credential-v1';
++const PROTECT = `Add-Type -AssemblyName System.Security; $in = [Console]::In.ReadToEnd().Trim(); ` +
++  `$b = [Convert]::FromBase64String($in); $e = [Text.Encoding]::UTF8.GetBytes('${ENTROPY}'); ` +
++  `[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect($b, $e, 'LocalMachine'))`;
++const UNPROTECT = `Add-Type -AssemblyName System.Security; $in = [Console]::In.ReadToEnd().Trim(); ` +
++  `$b = [Convert]::FromBase64String($in); $e = [Text.Encoding]::UTF8.GetBytes('${ENTROPY}'); ` +
++  `[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect($b, $e, 'LocalMachine'))`;
++export const DPAPI_SCRIPTS = { PROTECT, UNPROTECT };
++
++function writeAtomic(file: string, text: string, mode: number) {
++  mkdirSync(dirname(file), { recursive: true });
++  const tmp = `${file}.${process.pid}.tmp`;
++  writeFileSync(tmp, text, { mode });
++  renameSync(tmp, file);
++}
++function readEnvelope(file: string): FileEnvelope | null {
++  let text: string;
++  try {
++    text = readFileSync(file, 'utf8');
++  } catch {
++    return null;
++  }
++  const env = JSON.parse(text.replace(/^\uFEFF/, '')) as FileEnvelope;
++  if (env.v !== 1 || typeof env.data !== 'string') throw new ConfigError('The saved credential is not readable. Pair the agent again.');
++  return env;
++}
++
++/** Windows: the credential is encrypted with DPAPI before it touches the disk. */
++export class DpapiSecretStore implements SecretStore {
++  constructor(
++    private readonly file: string,
++    private readonly run: PowerShellRunner = defaultPowerShell,
++  ) {}
++  async save(c: StoredCredential): Promise<void> {
++    const plain = Buffer.from(JSON.stringify(c), 'utf8').toString('base64');
++    const data = await this.run(PROTECT, plain);
++    if (!data) throw new Error('Encrypting the credential failed.');
++    writeAtomic(this.file, JSON.stringify({ v: 1, scheme: 'dpapi-machine', data } satisfies FileEnvelope), 0o600);
++  }
++  async load(): Promise<StoredCredential | null> {
++    const env = readEnvelope(this.file);
++    if (!env) return null;
++    if (env.scheme !== 'dpapi-machine') throw new ConfigError('The saved credential was not made on Windows. Pair the agent again.');
++    const plain = await this.run(UNPROTECT, env.data);
++    return JSON.parse(Buffer.from(plain, 'base64').toString('utf8')) as StoredCredential;
++  }
++}
++
++/** Development and tests only: plain text, file mode 0600. Refused unless explicitly allowed. */
++export class PlainDevSecretStore implements SecretStore {
++  constructor(private readonly file: string) {}
++  async save(c: StoredCredential): Promise<void> {
++    writeAtomic(this.file, JSON.stringify({ v: 1, scheme: 'plain-dev', data: JSON.stringify(c) } satisfies FileEnvelope), 0o600);
++    try {
++      chmodSync(this.file, 0o600);
++    } catch {
++      /* not supported on this file system */
++    }
++  }
++  async load(): Promise<StoredCredential | null> {
++    const env = readEnvelope(this.file);
++    if (!env) return null;
++    if (env.scheme !== 'plain-dev') throw new ConfigError('The saved credential is encrypted for Windows and cannot be read here.');
++    return JSON.parse(env.data) as StoredCredential;
++  }
++}
++
++export function createSecretStore(
++  file: string,
++  opts: { platform?: string; env?: NodeJS.ProcessEnv; run?: PowerShellRunner } = {},
++): SecretStore {
++  const { platform = process.platform, env = process.env, run } = opts;
++  if (platform === 'win32') return new DpapiSecretStore(file, run);
++  if (env.NKPS_AGENT_ALLOW_PLAIN_SECRETS === '1') return new PlainDevSecretStore(file);
++  throw new ConfigError('The agent keeps its credential encrypted with Windows. Run it on Windows.');
++}
+diff --git a/agent/src/update/key.ts b/agent/src/update/key.ts
+new file mode 100644
+index 0000000..60a72e5
+--- /dev/null
++++ b/agent/src/update/key.ts
+@@ -0,0 +1,5 @@
++// The public half of the release signing key, put in at build time from agent/release-public-key.txt.
++// Without it (a development build) the agent never installs updates.
++declare const __UPDATE_PUBLIC_KEY__: string | undefined;
++export const UPDATE_PUBLIC_KEY: string | null =
++  typeof __UPDATE_PUBLIC_KEY__ === 'string' && __UPDATE_PUBLIC_KEY__.length > 0 ? __UPDATE_PUBLIC_KEY__ : null;
+diff --git a/agent/src/update/manifest.ts b/agent/src/update/manifest.ts
+new file mode 100644
+index 0000000..1187788
+--- /dev/null
++++ b/agent/src/update/manifest.ts
+@@ -0,0 +1,60 @@
++import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
++import { isVersion } from './semver';
++
++/**
++ * What a release publishes: latest.json (this file's shape) plus latest.json.sig, an Ed25519 signature over the
++ * exact bytes of latest.json. The package's SHA-256 is inside the signed file, so a swapped package is caught.
++ */
++export type Manifest = {
++  format: 1;
++  version: string;
++  released_at: string;
++  package: { name: string; sha256: string; size: number };
++};
++
++export class UpdateRejected extends Error {
++  override name = 'UpdateRejected';
++}
++
++// A raw 32-byte Ed25519 public key becomes a usable key by adding this fixed DER header (RFC 8410).
++const SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
++
++/** The public key is shipped inside the agent as base64 of the raw 32 bytes. */
++export function publicKeyFromBase64(b64: string): KeyObject {
++  const raw = Buffer.from(b64.trim(), 'base64');
++  if (raw.length !== 32) throw new UpdateRejected('The update key is not a valid Ed25519 public key.');
++  return createPublicKey({ key: Buffer.concat([SPKI_PREFIX, raw]), format: 'der', type: 'spki' });
++}
++
++export function verifySignature(data: Uint8Array, signatureB64: string, key: KeyObject): boolean {
++  const sig = Buffer.from(signatureB64.trim(), 'base64');
++  if (sig.length !== 64) return false;
++  try {
++    return verify(null, data, key, sig);
++  } catch {
++    return false;
++  }
++}
++
++export const sha256Hex = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
++
++const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.zip$/;
++
++/** Checks the signature first, and only then reads the contents. Throws UpdateRejected with a plain reason. */
++export function readManifest(bytes: Uint8Array, signatureB64: string, key: KeyObject): Manifest {
++  if (!verifySignature(bytes, signatureB64, key)) throw new UpdateRejected('The release signature is not valid.');
++  let m: Partial<Manifest>;
++  try {
++    m = JSON.parse(Buffer.from(bytes).toString('utf8')) as Partial<Manifest>;
++  } catch {
++    throw new UpdateRejected('The release manifest is not readable.');
++  }
++  const p = m.package;
++  if (m.format !== 1 || !isVersion(m.version) || !p || typeof p.name !== 'string' || !SAFE_NAME.test(p.name)) {
++    throw new UpdateRejected('The release manifest is not in the expected format.');
++  }
++  if (typeof p.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(p.sha256) || !Number.isInteger(p.size) || p.size < 1) {
++    throw new UpdateRejected('The release manifest is not in the expected format.');
++  }
++  return m as Manifest;
++}
+diff --git a/agent/src/update/semver.ts b/agent/src/update/semver.ts
+new file mode 100644
+index 0000000..72f1778
+--- /dev/null
++++ b/agent/src/update/semver.ts
+@@ -0,0 +1,20 @@
++/** Plain MAJOR.MINOR.PATCH versions only. Pre-release tags are never installed automatically. */
++const V = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
++
++export function parseVersion(v: string): [number, number, number] | null {
++  const m = V.exec(v);
++  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
++}
++export function isVersion(v: unknown): v is string {
++  return typeof v === 'string' && V.test(v);
++}
++/** Negative if a < b, 0 if equal, positive if a > b. Versions that do not parse sort lowest. */
++export function compareVersions(a: string, b: string): number {
++  const pa = parseVersion(a);
++  const pb = parseVersion(b);
++  if (!pa && !pb) return 0;
++  if (!pa) return -1;
++  if (!pb) return 1;
++  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return (pa[i] as number) - (pb[i] as number);
++  return 0;
++}
+diff --git a/agent/src/update/state.ts b/agent/src/update/state.ts
+new file mode 100644
+index 0000000..7b46d01
+--- /dev/null
++++ b/agent/src/update/state.ts
+@@ -0,0 +1,80 @@
++import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import { compareVersions, isVersion } from './semver';
++
++/**
++ * Which release folder runs, and whether the newest one has proved itself yet.
++ *   state "trial": a new version that has not yet reported to the portal. If it is started more than
++ *   MAX_TRIAL_STARTS times without doing so (it keeps crashing), the previous version comes back and the bad one is never tried again.
++ */
++export type ReleaseState = {
++  current: string;
++  previous: string | null;
++  state: 'ok' | 'trial';
++  starts: number;
++  bad: string[];
++};
++
++export const MAX_TRIAL_STARTS = 3;
++
++export function readState(file: string): ReleaseState | null {
++  try {
++    const s = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as Partial<ReleaseState>;
++    if (!isVersion(s.current)) return null;
++    return {
++      current: s.current,
++      previous: isVersion(s.previous) ? s.previous : null,
++      state: s.state === 'trial' ? 'trial' : 'ok',
++      starts: Number.isInteger(s.starts) ? (s.starts as number) : 0,
++      bad: Array.isArray(s.bad) ? s.bad.filter(isVersion) : [],
++    };
++  } catch {
++    return null;
++  }
++}
++
++/** Write to a temporary file, then rename: a power cut never leaves half a file. */
++export function writeState(file: string, s: ReleaseState): void {
++  mkdirSync(dirname(file), { recursive: true });
++  const tmp = `${file}.${process.pid}.tmp`;
++  writeFileSync(tmp, JSON.stringify(s, null, 2));
++  renameSync(tmp, file);
++}
++
++/** The newest release folder on disk, used the very first time (the installer puts one there). */
++export function newestRelease(releasesDir: string): string | null {
++  if (!existsSync(releasesDir)) return null;
++  const versions = readdirSync(releasesDir).filter((d) => isVersion(d) && existsSync(join(releasesDir, d, 'agent.js')));
++  return versions.sort(compareVersions).at(-1) ?? null;
++}
++
++/** Called each time the service starts. Decides which version to run and counts trial starts. */
++export function beginStart(s: ReleaseState): { state: ReleaseState; rolledBackFrom: string | null } {
++  if (s.state !== 'trial') return { state: s, rolledBackFrom: null };
++  if (s.starts >= MAX_TRIAL_STARTS && s.previous) {
++    return {
++      state: { current: s.previous, previous: null, state: 'ok', starts: 0, bad: [...new Set([...s.bad, s.current])] },
++      rolledBackFrom: s.current,
++    };
++  }
++  return { state: { ...s, starts: s.starts + 1 }, rolledBackFrom: null };
++}
++
++/** The new version reported to the portal successfully: it is the good one now. */
++export function markHealthy(s: ReleaseState): ReleaseState {
++  return s.state === 'ok' && s.starts === 0 ? s : { ...s, state: 'ok', starts: 0 };
++}
++
++/** A verified package is now on disk: next start runs it (on trial); the one that ran until now is kept for rollback. */
++export function stageRelease(s: ReleaseState, version: string): ReleaseState {
++  return { current: version, previous: s.current, state: 'trial', starts: 0, bad: s.bad };
++}
++
++/** Keep only the running and the previous release on disk. */
++export function pruneReleases(releasesDir: string, s: ReleaseState): void {
++  if (!existsSync(releasesDir)) return;
++  for (const d of readdirSync(releasesDir)) {
++    if (d === s.current || d === s.previous) continue;
++    rmSync(join(releasesDir, d), { recursive: true, force: true });
++  }
++}
+diff --git a/agent/src/update/updater.ts b/agent/src/update/updater.ts
+new file mode 100644
+index 0000000..5d840d7
+--- /dev/null
++++ b/agent/src/update/updater.ts
+@@ -0,0 +1,81 @@
++import { createHash, randomBytes, type KeyObject } from 'node:crypto';
++import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
++import { join } from 'node:path';
++import type { UpdateOutcome } from '../agent';
++import type { AgentPaths } from '../config';
++import { messageOf } from '../errors';
++import type { Logger } from '../log';
++import { readManifest, UpdateRejected } from './manifest';
++import { compareVersions } from './semver';
++import { pruneReleases, readState, stageRelease, writeState } from './state';
++import { safeExtract } from './zip';
++
++export type UpdaterOptions = {
++  baseUrl: string;
++  publicKey: KeyObject;
++  currentVersion: string;
++  paths: AgentPaths;
++  log: Logger;
++  fetchFn?: typeof fetch;
++  maxPackageBytes?: number;
++};
++
++async function download(url: string, max: number, fetchFn: typeof fetch): Promise<Buffer> {
++  const res = await fetchFn(url, { signal: AbortSignal.timeout(120_000), redirect: 'follow' });
++  if (!res.ok) throw new Error(`Download failed (${res.status}).`);
++  const declared = Number(res.headers.get('content-length') ?? 0);
++  if (declared > max) throw new UpdateRejected('The update package is larger than allowed.');
++  const buf = Buffer.from(await res.arrayBuffer());
++  if (buf.length > max) throw new UpdateRejected('The update package is larger than allowed.');
++  return buf;
++}
++
++/**
++ * Looks for a newer signed release. On success the new version sits unpacked in releases/<version> and the
++ * release state says "run it next, on trial". The caller then restarts the agent.
++ * Never throws for “rejected” updates: those are reported so the agent can log them and carry on running.
++ */
++export async function checkForUpdate(o: UpdaterOptions): Promise<UpdateOutcome> {
++  const fetchFn = o.fetchFn ?? fetch;
++  const max = o.maxPackageBytes ?? 80 * 1024 * 1024;
++  try {
++    const manifestBytes = await download(`${o.baseUrl}/latest.json`, 64 * 1024, fetchFn);
++    const sig = (await download(`${o.baseUrl}/latest.json.sig`, 1024, fetchFn)).toString('utf8');
++    const manifest = readManifest(manifestBytes, sig, o.publicKey); // signature checked before anything else is believed
++
++    const state = readState(o.paths.state);
++    const running = state?.current ?? o.currentVersion;
++    if (compareVersions(manifest.version, running) <= 0) return { status: 'up-to-date', version: manifest.version };
++    if (state?.bad.includes(manifest.version)) {
++      return { status: 'skipped', version: manifest.version, reason: 'This version failed to start here before.' };
++    }
++    if (state?.state === 'trial') return { status: 'skipped', version: manifest.version, reason: 'The current version has not proved itself yet.' };
++
++    const pkg = await download(`${o.baseUrl}/${manifest.package.name}`, max, fetchFn);
++    const sha = createHash('sha256').update(pkg).digest('hex');
++    if (pkg.length !== manifest.package.size || sha !== manifest.package.sha256) {
++      throw new UpdateRejected('The update package does not match the signed release (it may have been tampered with).');
++    }
++
++    mkdirSync(o.paths.releases, { recursive: true });
++    const staging = join(o.paths.releases, `.staging-${randomBytes(4).toString('hex')}`);
++    try {
++      safeExtract(pkg, staging);
++      if (!existsSync(join(staging, 'agent.js'))) throw new UpdateRejected('The update package has no agent.js.');
++      const final = join(o.paths.releases, manifest.version);
++      rmSync(final, { recursive: true, force: true });
++      renameSync(staging, final);
++    } finally {
++      rmSync(staging, { recursive: true, force: true });
++    }
++
++    const next = stageRelease(state ?? { current: o.currentVersion, previous: null, state: 'ok', starts: 0, bad: [] }, manifest.version);
++    writeState(o.paths.state, next);
++    pruneReleases(o.paths.releases, next);
++    o.log.info('update staged', { from: running, to: manifest.version });
++    return { status: 'staged', version: manifest.version };
++  } catch (e) {
++    if (e instanceof UpdateRejected) return { status: 'rejected', reason: e.message };
++    throw new Error(`Update check failed: ${messageOf(e)}`);
++  }
++}
+diff --git a/agent/src/update/zip.ts b/agent/src/update/zip.ts
+new file mode 100644
+index 0000000..3fa5b59
+--- /dev/null
++++ b/agent/src/update/zip.ts
+@@ -0,0 +1,46 @@
++import { mkdirSync, writeFileSync } from 'node:fs';
++import { dirname, join, resolve, sep } from 'node:path';
++import { unzipSync } from 'fflate';
++import { UpdateRejected } from './manifest';
++
++export type ExtractLimits = { maxEntries: number; maxTotalBytes: number; maxFileBytes: number };
++export const DEFAULT_LIMITS: ExtractLimits = { maxEntries: 500, maxTotalBytes: 100 * 1024 * 1024, maxFileBytes: 50 * 1024 * 1024 };
++
++/**
++ * Unpacks a release into `dest`. Refuses anything that could write outside it (“zip slip”: ../ paths, absolute
++ * paths, drive letters, backslashes) and anything absurdly large (“zip bomb”). Files are written without run permission bits.
++ */
++export function safeExtract(zip: Uint8Array, dest: string, limits: ExtractLimits = DEFAULT_LIMITS): string[] {
++  let total = 0;
++  let count = 0;
++  let files: Record<string, Uint8Array>;
++  try {
++    files = unzipSync(zip, {
++      filter: (f) => {
++        count += 1;
++        total += f.originalSize;
++        if (count > limits.maxEntries) throw new UpdateRejected('The update package has too many files.');
++        if (f.originalSize > limits.maxFileBytes || total > limits.maxTotalBytes) throw new UpdateRejected('The update package is too large when unpacked.');
++        return true;
++      },
++    });
++  } catch (e) {
++    if (e instanceof UpdateRejected) throw e;
++    throw new UpdateRejected('The update package could not be opened.');
++  }
++
++  const root = resolve(dest);
++  const written: string[] = [];
++  for (const [name, data] of Object.entries(files)) {
++    if (name.endsWith('/')) continue; // directory entry
++    if (/^([a-zA-Z]:|[\\/])/.test(name) || name.includes('\\') || name.split('/').some((p) => p === '..' || p === '')) {
++      throw new UpdateRejected(`The update package contains an unsafe path (${name.slice(0, 60)}).`);
++    }
++    const target = resolve(join(root, name));
++    if (!target.startsWith(root + sep)) throw new UpdateRejected('The update package contains an unsafe path.');
++    mkdirSync(dirname(target), { recursive: true });
++    writeFileSync(target, data, { mode: 0o644 });
++    written.push(name);
++  }
++  return written;
++}
+diff --git a/agent/src/version.ts b/agent/src/version.ts
+new file mode 100644
+index 0000000..675248b
+--- /dev/null
++++ b/agent/src/version.ts
+@@ -0,0 +1,6 @@
++// Replaced at build time (scripts/build.mjs) with the version in agent/package.json.
++declare const __AGENT_VERSION__: string | undefined;
++export const VERSION: string = typeof __AGENT_VERSION__ === 'string' ? __AGENT_VERSION__ : '0.0.0-dev';
++
++/** Exit code that means "a new version is staged, start me again". The service manager restarts on any non-zero exit. */
++export const UPDATE_EXIT_CODE = 75;
+diff --git a/agent/tsconfig.json b/agent/tsconfig.json
+new file mode 100644
+index 0000000..2f40483
+--- /dev/null
++++ b/agent/tsconfig.json
+@@ -0,0 +1,5 @@
++{
++  "extends": "../tsconfig.base.json",
++  "compilerOptions": { "types": ["node"] },
++  "include": ["src", "test", "scripts", "vitest.integration.config.ts"]
++}
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index cbc421c..27e8677 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -39,6 +39,22 @@ importers:
+         specifier: '2'
+         version: 2.1.9(@types/node@22.20.7)(jsdom@31.0.1)(terser@5.51.4)
+ 
++  agent:
++    dependencies:
++      '@supabase/supabase-js':
++        specifier: '2'
++        version: 2.120.0
++      fflate:
++        specifier: ^0.8.2
++        version: 0.8.4
++    devDependencies:
++      '@nkps/shared':
++        specifier: workspace:*
++        version: link:../packages/shared
++      esbuild:
++        specifier: ^0.25.0
++        version: 0.25.12
++
+   apps/web:
+     dependencies:
+       '@fontsource/noto-sans':
+@@ -734,6 +750,12 @@ packages:
+     cpu: [ppc64]
+     os: [aix]
+ 
++  '@esbuild/aix-ppc64@0.25.12':
++    resolution: {integrity: sha512-Hhmwd6CInZ3dwpuGTF8fJG6yoWmsToE+vYgD4nytZVxcu1ulHpUQRAB1UJ8+N1Am3Mz4+xOByoQoSZf4D+CpkA==}
++    engines: {node: '>=18'}
++    cpu: [ppc64]
++    os: [aix]
++
+   '@esbuild/aix-ppc64@0.28.2':
+     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
+     engines: {node: '>=18'}
+@@ -752,6 +774,12 @@ packages:
+     cpu: [arm64]
+     os: [android]
+ 
++  '@esbuild/android-arm64@0.25.12':
++    resolution: {integrity: sha512-6AAmLG7zwD1Z159jCKPvAxZd4y/VTO0VkprYy+3N2FtJ8+BQWFXU+OxARIwA46c5tdD9SsKGZ/1ocqBS/gAKHg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [android]
++
+   '@esbuild/android-arm64@0.28.2':
+     resolution: {integrity: sha512-5YfKeeI8qWfBZIX+u2xZC3Zlb3Os/gLS2sbEKM+I4ZOcsWmHS2WLysCcQZDAFRslDUU5Oiq44gf6PYN1vGwG5A==}
+     engines: {node: '>=18'}
+@@ -770,6 +798,12 @@ packages:
+     cpu: [arm]
+     os: [android]
+ 
++  '@esbuild/android-arm@0.25.12':
++    resolution: {integrity: sha512-VJ+sKvNA/GE7Ccacc9Cha7bpS8nyzVv0jdVgwNDaR4gDMC/2TTRc33Ip8qrNYUcpkOHUT5OZ0bUcNNVZQ9RLlg==}
++    engines: {node: '>=18'}
++    cpu: [arm]
++    os: [android]
++
+   '@esbuild/android-arm@0.28.2':
+     resolution: {integrity: sha512-kXXoiPVVGQcnIYGOeaovwOURpniDBpSq4A03qkQ+BMQqtGG6HYap3xne9C1O1yo4TR3qxlCX5IqqmX6fFo2Lqg==}
+     engines: {node: '>=18'}
+@@ -788,6 +822,12 @@ packages:
+     cpu: [x64]
+     os: [android]
+ 
++  '@esbuild/android-x64@0.25.12':
++    resolution: {integrity: sha512-5jbb+2hhDHx5phYR2By8GTWEzn6I9UqR11Kwf22iKbNpYrsmRB18aX/9ivc5cabcUiAT/wM+YIZ6SG9QO6a8kg==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [android]
++
+   '@esbuild/android-x64@0.28.2':
+     resolution: {integrity: sha512-O387ite7SzUyCcy3JQX4P4bLtEA7bLLkx+esve5JHnyYfNTxcVpXZo9jhdB0lTKN44gztELTdU7nS8Nr16Fs1Q==}
+     engines: {node: '>=18'}
+@@ -806,6 +846,12 @@ packages:
+     cpu: [arm64]
+     os: [darwin]
+ 
++  '@esbuild/darwin-arm64@0.25.12':
++    resolution: {integrity: sha512-N3zl+lxHCifgIlcMUP5016ESkeQjLj/959RxxNYIthIg+CQHInujFuXeWbWMgnTo4cp5XVHqFPmpyu9J65C1Yg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [darwin]
++
+   '@esbuild/darwin-arm64@0.28.2':
+     resolution: {integrity: sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==}
+     engines: {node: '>=18'}
+@@ -824,6 +870,12 @@ packages:
+     cpu: [x64]
+     os: [darwin]
+ 
++  '@esbuild/darwin-x64@0.25.12':
++    resolution: {integrity: sha512-HQ9ka4Kx21qHXwtlTUVbKJOAnmG1ipXhdWTmNXiPzPfWKpXqASVcWdnf2bnL73wgjNrFXAa3yYvBSd9pzfEIpA==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [darwin]
++
+   '@esbuild/darwin-x64@0.28.2':
+     resolution: {integrity: sha512-uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==}
+     engines: {node: '>=18'}
+@@ -842,6 +894,12 @@ packages:
+     cpu: [arm64]
+     os: [freebsd]
+ 
++  '@esbuild/freebsd-arm64@0.25.12':
++    resolution: {integrity: sha512-gA0Bx759+7Jve03K1S0vkOu5Lg/85dou3EseOGUes8flVOGxbhDDh/iZaoek11Y8mtyKPGF3vP8XhnkDEAmzeg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [freebsd]
++
+   '@esbuild/freebsd-arm64@0.28.2':
+     resolution: {integrity: sha512-n+I0BTSRIoy+d6RPKnEVwql5UwBJolytvY4mAOIEJorKlqgPII8ix6slVVrfZ5Tnj7glIZvloylbB/EJPMWEXw==}
+     engines: {node: '>=18'}
+@@ -860,6 +918,12 @@ packages:
+     cpu: [x64]
+     os: [freebsd]
+ 
++  '@esbuild/freebsd-x64@0.25.12':
++    resolution: {integrity: sha512-TGbO26Yw2xsHzxtbVFGEXBFH0FRAP7gtcPE7P5yP7wGy7cXK2oO7RyOhL5NLiqTlBh47XhmIUXuGciXEqYFfBQ==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [freebsd]
++
+   '@esbuild/freebsd-x64@0.28.2':
+     resolution: {integrity: sha512-78XJTJkvPs0kz2w61301PJjXl4g7q3JqiYMZ/M/yVI73EHBrCRTgkhu9oqG7vPqq+a/yadEW8aD+agKlk5xrmg==}
+     engines: {node: '>=18'}
+@@ -878,6 +942,12 @@ packages:
+     cpu: [arm64]
+     os: [linux]
+ 
++  '@esbuild/linux-arm64@0.25.12':
++    resolution: {integrity: sha512-8bwX7a8FghIgrupcxb4aUmYDLp8pX06rGh5HqDT7bB+8Rdells6mHvrFHHW2JAOPZUbnjUpKTLg6ECyzvas2AQ==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [linux]
++
+   '@esbuild/linux-arm64@0.28.2':
+     resolution: {integrity: sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==}
+     engines: {node: '>=18'}
+@@ -896,6 +966,12 @@ packages:
+     cpu: [arm]
+     os: [linux]
+ 
++  '@esbuild/linux-arm@0.25.12':
++    resolution: {integrity: sha512-lPDGyC1JPDou8kGcywY0YILzWlhhnRjdof3UlcoqYmS9El818LLfJJc3PXXgZHrHCAKs/Z2SeZtDJr5MrkxtOw==}
++    engines: {node: '>=18'}
++    cpu: [arm]
++    os: [linux]
++
+   '@esbuild/linux-arm@0.28.2':
+     resolution: {integrity: sha512-XlDnu2q5yoqems+xay6wSAcg9DDD7K9RLKZEBOMZm3ckNpJBvOX20tSfby8KfrrhINDyv9V2YVZKY/SpoGJI8w==}
+     engines: {node: '>=18'}
+@@ -914,6 +990,12 @@ packages:
+     cpu: [ia32]
+     os: [linux]
+ 
++  '@esbuild/linux-ia32@0.25.12':
++    resolution: {integrity: sha512-0y9KrdVnbMM2/vG8KfU0byhUN+EFCny9+8g202gYqSSVMonbsCfLjUO+rCci7pM0WBEtz+oK/PIwHkzxkyharA==}
++    engines: {node: '>=18'}
++    cpu: [ia32]
++    os: [linux]
++
+   '@esbuild/linux-ia32@0.28.2':
+     resolution: {integrity: sha512-CYbnj78HsIeA+DhgUKgFCfvNsTHFhMMrinUrMZpDXJXKN8T3XViTZ/+wtHeVxEWY8ewSzTFN+nRmSwO2tZaLUQ==}
+     engines: {node: '>=18'}
+@@ -932,6 +1014,12 @@ packages:
+     cpu: [loong64]
+     os: [linux]
+ 
++  '@esbuild/linux-loong64@0.25.12':
++    resolution: {integrity: sha512-h///Lr5a9rib/v1GGqXVGzjL4TMvVTv+s1DPoxQdz7l/AYv6LDSxdIwzxkrPW438oUXiDtwM10o9PmwS/6Z0Ng==}
++    engines: {node: '>=18'}
++    cpu: [loong64]
++    os: [linux]
++
+   '@esbuild/linux-loong64@0.28.2':
+     resolution: {integrity: sha512-buwkd8nsph4R+ajRvw0qM5Hja/TXQow3ptzWO2EbG/cqcIkHloRrdlBtQlshyYGTNFvfkfJ5tpPLVkY4DtsPfQ==}
+     engines: {node: '>=18'}
+@@ -950,6 +1038,12 @@ packages:
+     cpu: [mips64el]
+     os: [linux]
+ 
++  '@esbuild/linux-mips64el@0.25.12':
++    resolution: {integrity: sha512-iyRrM1Pzy9GFMDLsXn1iHUm18nhKnNMWscjmp4+hpafcZjrr2WbT//d20xaGljXDBYHqRcl8HnxbX6uaA/eGVw==}
++    engines: {node: '>=18'}
++    cpu: [mips64el]
++    os: [linux]
++
+   '@esbuild/linux-mips64el@0.28.2':
+     resolution: {integrity: sha512-ZVykbDyk7519VwiNb9Lcj9m8XM6v5V9uKPvrEMkkEedVewf+0itkhahp4HDpgERXhwLRpWFypsGbG/J8s0QjJA==}
+     engines: {node: '>=18'}
+@@ -968,6 +1062,12 @@ packages:
+     cpu: [ppc64]
+     os: [linux]
+ 
++  '@esbuild/linux-ppc64@0.25.12':
++    resolution: {integrity: sha512-9meM/lRXxMi5PSUqEXRCtVjEZBGwB7P/D4yT8UG/mwIdze2aV4Vo6U5gD3+RsoHXKkHCfSxZKzmDssVlRj1QQA==}
++    engines: {node: '>=18'}
++    cpu: [ppc64]
++    os: [linux]
++
+   '@esbuild/linux-ppc64@0.28.2':
+     resolution: {integrity: sha512-CAXl+Dtd9UUuJd8pKKdwh6MLm3MUMiqMPmhZ3tTSXPqfyQ3vDl6R5hZdZ/kYojK4ofXtdfSv1tFq8XzWx3heNQ==}
+     engines: {node: '>=18'}
+@@ -986,6 +1086,12 @@ packages:
+     cpu: [riscv64]
+     os: [linux]
+ 
++  '@esbuild/linux-riscv64@0.25.12':
++    resolution: {integrity: sha512-Zr7KR4hgKUpWAwb1f3o5ygT04MzqVrGEGXGLnj15YQDJErYu/BGg+wmFlIDOdJp0PmB0lLvxFIOXZgFRrdjR0w==}
++    engines: {node: '>=18'}
++    cpu: [riscv64]
++    os: [linux]
++
+   '@esbuild/linux-riscv64@0.28.2':
+     resolution: {integrity: sha512-GeXCej4IQtU1B+QlDV8W/RRvbzI3O/Stss+/bCXv4lZls5WGRtu2a+3JkA3i4qIUlMXpcHebWpF8AkJhATowuA==}
+     engines: {node: '>=18'}
+@@ -1004,6 +1110,12 @@ packages:
+     cpu: [s390x]
+     os: [linux]
+ 
++  '@esbuild/linux-s390x@0.25.12':
++    resolution: {integrity: sha512-MsKncOcgTNvdtiISc/jZs/Zf8d0cl/t3gYWX8J9ubBnVOwlk65UIEEvgBORTiljloIWnBzLs4qhzPkJcitIzIg==}
++    engines: {node: '>=18'}
++    cpu: [s390x]
++    os: [linux]
++
+   '@esbuild/linux-s390x@0.28.2':
+     resolution: {integrity: sha512-3H1weTYZPxt/WOhByszQZybS9w5lKzUn1FDMsgEChbHWQwHYQQRfBxgCcZvPhjHfKyJjIievvMmEUawJrdY9Dg==}
+     engines: {node: '>=18'}
+@@ -1022,12 +1134,24 @@ packages:
+     cpu: [x64]
+     os: [linux]
+ 
++  '@esbuild/linux-x64@0.25.12':
++    resolution: {integrity: sha512-uqZMTLr/zR/ed4jIGnwSLkaHmPjOjJvnm6TVVitAa08SLS9Z0VM8wIRx7gWbJB5/J54YuIMInDquWyYvQLZkgw==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [linux]
++
+   '@esbuild/linux-x64@0.28.2':
+     resolution: {integrity: sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==}
+     engines: {node: '>=18'}
+     cpu: [x64]
+     os: [linux]
+ 
++  '@esbuild/netbsd-arm64@0.25.12':
++    resolution: {integrity: sha512-xXwcTq4GhRM7J9A8Gv5boanHhRa/Q9KLVmcyXHCTaM4wKfIpWkdXiMog/KsnxzJ0A1+nD+zoecuzqPmCRyBGjg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [netbsd]
++
+   '@esbuild/netbsd-arm64@0.28.2':
+     resolution: {integrity: sha512-sSATRjPeDBg3pdgHoQfoYBob11Kk1FGa9lui5RIHZCoCkJa9QKlvl3/vKz2usCmYYjs7ymJR/2Nnsqe+Hjt5nw==}
+     engines: {node: '>=18'}
+@@ -1046,12 +1170,24 @@ packages:
+     cpu: [x64]
+     os: [netbsd]
+ 
++  '@esbuild/netbsd-x64@0.25.12':
++    resolution: {integrity: sha512-Ld5pTlzPy3YwGec4OuHh1aCVCRvOXdH8DgRjfDy/oumVovmuSzWfnSJg+VtakB9Cm0gxNO9BzWkj6mtO1FMXkQ==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [netbsd]
++
+   '@esbuild/netbsd-x64@0.28.2':
+     resolution: {integrity: sha512-lqnzCV+mM0gIADaKihiCg6ifgfU2L3h5E33rNQBN1Y4MaVGnzryzmvvf7UHxprpQdE8hpqLolJ9Rl+SkIRDpyw==}
+     engines: {node: '>=18'}
+     cpu: [x64]
+     os: [netbsd]
+ 
++  '@esbuild/openbsd-arm64@0.25.12':
++    resolution: {integrity: sha512-fF96T6KsBo/pkQI950FARU9apGNTSlZGsv1jZBAlcLL1MLjLNIWPBkj5NlSz8aAzYKg+eNqknrUJ24QBybeR5A==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [openbsd]
++
+   '@esbuild/openbsd-arm64@0.28.2':
+     resolution: {integrity: sha512-AL2qJILH7lNjrDmCQDvdxMfAUIv8KMNZOvrwAQ8i8//ntL9FflhOyMJ8OZSMBb8/AWXe3/5v5S20y3zCoZWKoQ==}
+     engines: {node: '>=18'}
+@@ -1070,12 +1206,24 @@ packages:
+     cpu: [x64]
+     os: [openbsd]
+ 
++  '@esbuild/openbsd-x64@0.25.12':
++    resolution: {integrity: sha512-MZyXUkZHjQxUvzK7rN8DJ3SRmrVrke8ZyRusHlP+kuwqTcfWLyqMOE3sScPPyeIXN/mDJIfGXvcMqCgYKekoQw==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [openbsd]
++
+   '@esbuild/openbsd-x64@0.28.2':
+     resolution: {integrity: sha512-QtiuPytchRyC4rwUKhexJdQKvDuZ6hWloi3igqPQNUJCS1/v9EiO3UTOXR6A3FoMo4fnAKbWJdqaIwhOzh8qEw==}
+     engines: {node: '>=18'}
+     cpu: [x64]
+     os: [openbsd]
+ 
++  '@esbuild/openharmony-arm64@0.25.12':
++    resolution: {integrity: sha512-rm0YWsqUSRrjncSXGA7Zv78Nbnw4XL6/dzr20cyrQf7ZmRcsovpcRBdhD43Nuk3y7XIoW2OxMVvwuRvk9XdASg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [openharmony]
++
+   '@esbuild/openharmony-arm64@0.28.2':
+     resolution: {integrity: sha512-WkhYDmpTjLvGlScA1rwjRUmhl4k8oXR3cIbtqWmELgU/dFeHHlEllxDvdWcNJV9rbzCexB5vz8gtNewWLgCT7Q==}
+     engines: {node: '>=18'}
+@@ -1094,6 +1242,12 @@ packages:
+     cpu: [x64]
+     os: [sunos]
+ 
++  '@esbuild/sunos-x64@0.25.12':
++    resolution: {integrity: sha512-3wGSCDyuTHQUzt0nV7bocDy72r2lI33QL3gkDNGkod22EsYl04sMf0qLb8luNKTOmgF/eDEDP5BFNwoBKH441w==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [sunos]
++
+   '@esbuild/sunos-x64@0.28.2':
+     resolution: {integrity: sha512-GPMSkTOtMnv2U2F8gxe4Io6qmVs+YKyp832Etqqxr0hFngmXQ3rzwytelm3GIn7T4VviRUlf3sOgBOiTdvaf7g==}
+     engines: {node: '>=18'}
+@@ -1112,6 +1266,12 @@ packages:
+     cpu: [arm64]
+     os: [win32]
+ 
++  '@esbuild/win32-arm64@0.25.12':
++    resolution: {integrity: sha512-rMmLrur64A7+DKlnSuwqUdRKyd3UE7oPJZmnljqEptesKM8wx9J8gx5u0+9Pq0fQQW8vqeKebwNXdfOyP+8Bsg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [win32]
++
+   '@esbuild/win32-arm64@0.28.2':
+     resolution: {integrity: sha512-PIhhEkE9uPBleRBrQEJpUn7MBnibZzbGzYWPmY3x+YoVg/95zbjB4CxPPOQ8l5tYYM4mMaCthF8/1DIfBQQyWQ==}
+     engines: {node: '>=18'}
+@@ -1130,6 +1290,12 @@ packages:
+     cpu: [ia32]
+     os: [win32]
+ 
++  '@esbuild/win32-ia32@0.25.12':
++    resolution: {integrity: sha512-HkqnmmBoCbCwxUKKNPBixiWDGCpQGVsrQfJoVGYLPT41XWF8lHuE5N6WhVia2n4o5QK5M4tYr21827fNhi4byQ==}
++    engines: {node: '>=18'}
++    cpu: [ia32]
++    os: [win32]
++
+   '@esbuild/win32-ia32@0.28.2':
+     resolution: {integrity: sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA==}
+     engines: {node: '>=18'}
+@@ -1148,6 +1314,12 @@ packages:
+     cpu: [x64]
+     os: [win32]
+ 
++  '@esbuild/win32-x64@0.25.12':
++    resolution: {integrity: sha512-alJC0uCZpTFrSL0CCDjcgleBXPnCrEAhTBILpeAp7M/OFgoqtAetfBzX0xM00MUsVVPpVjlPuMbREqnZCXaTnA==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [win32]
++
+   '@esbuild/win32-x64@0.28.2':
+     resolution: {integrity: sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==}
+     engines: {node: '>=18'}
+@@ -2177,6 +2349,11 @@ packages:
+     engines: {node: '>=12'}
+     hasBin: true
+ 
++  esbuild@0.25.12:
++    resolution: {integrity: sha512-bbPBYYrtZbkt6Os6FiTLCTFxvq4tt3JKall1vRwshA3fdVztsLAatFaZobhkBC8/BrPetoa0oksYoKXoG4ryJg==}
++    engines: {node: '>=18'}
++    hasBin: true
++
+   esbuild@0.28.2:
+     resolution: {integrity: sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==}
+     engines: {node: '>=18'}
+@@ -2295,6 +2472,9 @@ packages:
+       picomatch:
+         optional: true
+ 
++  fflate@0.8.4:
++    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
++
+   file-entry-cache@8.0.0:
+     resolution: {integrity: sha512-XXTUwCvisa5oacNGRP9SfNtYBNAMi+RPwBFmblZEF7N7swHYQS6/Zfk7SRwx4D5j3CH211YNRco1DEMNVfZCnQ==}
+     engines: {node: '>=16.0.0'}
+@@ -4401,6 +4581,9 @@ snapshots:
+   '@esbuild/aix-ppc64@0.21.5':
+     optional: true
+ 
++  '@esbuild/aix-ppc64@0.25.12':
++    optional: true
++
+   '@esbuild/aix-ppc64@0.28.2':
+     optional: true
+ 
+@@ -4410,6 +4593,9 @@ snapshots:
+   '@esbuild/android-arm64@0.21.5':
+     optional: true
+ 
++  '@esbuild/android-arm64@0.25.12':
++    optional: true
++
+   '@esbuild/android-arm64@0.28.2':
+     optional: true
+ 
+@@ -4419,6 +4605,9 @@ snapshots:
+   '@esbuild/android-arm@0.21.5':
+     optional: true
+ 
++  '@esbuild/android-arm@0.25.12':
++    optional: true
++
+   '@esbuild/android-arm@0.28.2':
+     optional: true
+ 
+@@ -4428,6 +4617,9 @@ snapshots:
+   '@esbuild/android-x64@0.21.5':
+     optional: true
+ 
++  '@esbuild/android-x64@0.25.12':
++    optional: true
++
+   '@esbuild/android-x64@0.28.2':
+     optional: true
+ 
+@@ -4437,6 +4629,9 @@ snapshots:
+   '@esbuild/darwin-arm64@0.21.5':
+     optional: true
+ 
++  '@esbuild/darwin-arm64@0.25.12':
++    optional: true
++
+   '@esbuild/darwin-arm64@0.28.2':
+     optional: true
+ 
+@@ -4446,6 +4641,9 @@ snapshots:
+   '@esbuild/darwin-x64@0.21.5':
+     optional: true
+ 
++  '@esbuild/darwin-x64@0.25.12':
++    optional: true
++
+   '@esbuild/darwin-x64@0.28.2':
+     optional: true
+ 
+@@ -4455,6 +4653,9 @@ snapshots:
+   '@esbuild/freebsd-arm64@0.21.5':
+     optional: true
+ 
++  '@esbuild/freebsd-arm64@0.25.12':
++    optional: true
++
+   '@esbuild/freebsd-arm64@0.28.2':
+     optional: true
+ 
+@@ -4464,6 +4665,9 @@ snapshots:
+   '@esbuild/freebsd-x64@0.21.5':
+     optional: true
+ 
++  '@esbuild/freebsd-x64@0.25.12':
++    optional: true
++
+   '@esbuild/freebsd-x64@0.28.2':
+     optional: true
+ 
+@@ -4473,6 +4677,9 @@ snapshots:
+   '@esbuild/linux-arm64@0.21.5':
+     optional: true
+ 
++  '@esbuild/linux-arm64@0.25.12':
++    optional: true
++
+   '@esbuild/linux-arm64@0.28.2':
+     optional: true
+ 
+@@ -4482,6 +4689,9 @@ snapshots:
+   '@esbuild/linux-arm@0.21.5':
+     optional: true
+ 
++  '@esbuild/linux-arm@0.25.12':
++    optional: true
++
+   '@esbuild/linux-arm@0.28.2':
+     optional: true
+ 
+@@ -4491,6 +4701,9 @@ snapshots:
+   '@esbuild/linux-ia32@0.21.5':
+     optional: true
+ 
++  '@esbuild/linux-ia32@0.25.12':
++    optional: true
++
+   '@esbuild/linux-ia32@0.28.2':
+     optional: true
+ 
+@@ -4500,6 +4713,9 @@ snapshots:
+   '@esbuild/linux-loong64@0.21.5':
+     optional: true
+ 
++  '@esbuild/linux-loong64@0.25.12':
++    optional: true
++
+   '@esbuild/linux-loong64@0.28.2':
+     optional: true
+ 
+@@ -4509,6 +4725,9 @@ snapshots:
+   '@esbuild/linux-mips64el@0.21.5':
+     optional: true
+ 
++  '@esbuild/linux-mips64el@0.25.12':
++    optional: true
++
+   '@esbuild/linux-mips64el@0.28.2':
+     optional: true
+ 
+@@ -4518,6 +4737,9 @@ snapshots:
+   '@esbuild/linux-ppc64@0.21.5':
+     optional: true
+ 
++  '@esbuild/linux-ppc64@0.25.12':
++    optional: true
++
+   '@esbuild/linux-ppc64@0.28.2':
+     optional: true
+ 
+@@ -4527,6 +4749,9 @@ snapshots:
+   '@esbuild/linux-riscv64@0.21.5':
+     optional: true
+ 
++  '@esbuild/linux-riscv64@0.25.12':
++    optional: true
++
+   '@esbuild/linux-riscv64@0.28.2':
+     optional: true
+ 
+@@ -4536,6 +4761,9 @@ snapshots:
+   '@esbuild/linux-s390x@0.21.5':
+     optional: true
+ 
++  '@esbuild/linux-s390x@0.25.12':
++    optional: true
++
+   '@esbuild/linux-s390x@0.28.2':
+     optional: true
+ 
+@@ -4545,9 +4773,15 @@ snapshots:
+   '@esbuild/linux-x64@0.21.5':
+     optional: true
+ 
++  '@esbuild/linux-x64@0.25.12':
++    optional: true
++
+   '@esbuild/linux-x64@0.28.2':
+     optional: true
+ 
++  '@esbuild/netbsd-arm64@0.25.12':
++    optional: true
++
+   '@esbuild/netbsd-arm64@0.28.2':
+     optional: true
+ 
+@@ -4557,9 +4791,15 @@ snapshots:
+   '@esbuild/netbsd-x64@0.21.5':
+     optional: true
+ 
++  '@esbuild/netbsd-x64@0.25.12':
++    optional: true
++
+   '@esbuild/netbsd-x64@0.28.2':
+     optional: true
+ 
++  '@esbuild/openbsd-arm64@0.25.12':
++    optional: true
++
+   '@esbuild/openbsd-arm64@0.28.2':
+     optional: true
+ 
+@@ -4569,9 +4809,15 @@ snapshots:
+   '@esbuild/openbsd-x64@0.21.5':
+     optional: true
+ 
++  '@esbuild/openbsd-x64@0.25.12':
++    optional: true
++
+   '@esbuild/openbsd-x64@0.28.2':
+     optional: true
+ 
++  '@esbuild/openharmony-arm64@0.25.12':
++    optional: true
++
+   '@esbuild/openharmony-arm64@0.28.2':
+     optional: true
+ 
+@@ -4581,6 +4827,9 @@ snapshots:
+   '@esbuild/sunos-x64@0.21.5':
+     optional: true
+ 
++  '@esbuild/sunos-x64@0.25.12':
++    optional: true
++
+   '@esbuild/sunos-x64@0.28.2':
+     optional: true
+ 
+@@ -4590,6 +4839,9 @@ snapshots:
+   '@esbuild/win32-arm64@0.21.5':
+     optional: true
+ 
++  '@esbuild/win32-arm64@0.25.12':
++    optional: true
++
+   '@esbuild/win32-arm64@0.28.2':
+     optional: true
+ 
+@@ -4599,6 +4851,9 @@ snapshots:
+   '@esbuild/win32-ia32@0.21.5':
+     optional: true
+ 
++  '@esbuild/win32-ia32@0.25.12':
++    optional: true
++
+   '@esbuild/win32-ia32@0.28.2':
+     optional: true
+ 
+@@ -4608,6 +4863,9 @@ snapshots:
+   '@esbuild/win32-x64@0.21.5':
+     optional: true
+ 
++  '@esbuild/win32-x64@0.25.12':
++    optional: true
++
+   '@esbuild/win32-x64@0.28.2':
+     optional: true
+ 
+@@ -5702,6 +5960,35 @@ snapshots:
+       '@esbuild/win32-ia32': 0.21.5
+       '@esbuild/win32-x64': 0.21.5
+ 
++  esbuild@0.25.12:
++    optionalDependencies:
++      '@esbuild/aix-ppc64': 0.25.12
++      '@esbuild/android-arm': 0.25.12
++      '@esbuild/android-arm64': 0.25.12
++      '@esbuild/android-x64': 0.25.12
++      '@esbuild/darwin-arm64': 0.25.12
++      '@esbuild/darwin-x64': 0.25.12
++      '@esbuild/freebsd-arm64': 0.25.12
++      '@esbuild/freebsd-x64': 0.25.12
++      '@esbuild/linux-arm': 0.25.12
++      '@esbuild/linux-arm64': 0.25.12
++      '@esbuild/linux-ia32': 0.25.12
++      '@esbuild/linux-loong64': 0.25.12
++      '@esbuild/linux-mips64el': 0.25.12
++      '@esbuild/linux-ppc64': 0.25.12
++      '@esbuild/linux-riscv64': 0.25.12
++      '@esbuild/linux-s390x': 0.25.12
++      '@esbuild/linux-x64': 0.25.12
++      '@esbuild/netbsd-arm64': 0.25.12
++      '@esbuild/netbsd-x64': 0.25.12
++      '@esbuild/openbsd-arm64': 0.25.12
++      '@esbuild/openbsd-x64': 0.25.12
++      '@esbuild/openharmony-arm64': 0.25.12
++      '@esbuild/sunos-x64': 0.25.12
++      '@esbuild/win32-arm64': 0.25.12
++      '@esbuild/win32-ia32': 0.25.12
++      '@esbuild/win32-x64': 0.25.12
++
+   esbuild@0.28.2:
+     optionalDependencies:
+       '@esbuild/aix-ppc64': 0.28.2
+@@ -5849,6 +6136,8 @@ snapshots:
+     optionalDependencies:
+       picomatch: 4.0.7
+ 
++  fflate@0.8.4: {}
++
+   file-entry-cache@8.0.0:
+     dependencies:
+       flat-cache: 4.0.1
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index 23ee108..31af269 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -1,5 +1,6 @@
+ packages:
+   - 'apps/web'
++  - 'agent'
+   - 'packages/*'
+   - 'workers/*'
+   - 'services/*'
+diff --git a/scripts/check-typography.mjs b/scripts/check-typography.mjs
+index da320a6..30fffd7 100644
+--- a/scripts/check-typography.mjs
++++ b/scripts/check-typography.mjs
+@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
+ import { join, relative } from 'node:path';
+ 
+ const root = new URL('..', import.meta.url).pathname;
+-const roots = ['apps/web/src', 'workers/files/src', 'supabase/functions'];
++const roots = ['apps/web/src', 'workers/files/src', 'supabase/functions', 'agent/src'];
+ const skip = /(\.test\.|node_modules|\.d\.ts$)/;
+ const problems = [];
+ 
+-- 
+2.43.0
+

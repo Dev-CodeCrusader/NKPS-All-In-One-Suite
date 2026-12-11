@@ -1,0 +1,344 @@
+From 5e00b111a5d8bd436b8793e8947ad63076490bf8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 20:15:39 +0000
+Subject: [PATCH 02/13] test(M1): RLS and queue tests for agents (126 new
+ checks)
+
+---
+ supabase/migrations/0008_agents.sql |   2 +-
+ supabase/tests/rls.sql              | 307 ++++++++++++++++++++++++++++
+ 2 files changed, 308 insertions(+), 1 deletion(-)
+
+diff --git a/supabase/migrations/0008_agents.sql b/supabase/migrations/0008_agents.sql
+index 7ab1669..5a9e8fb 100644
+--- a/supabase/migrations/0008_agents.sql
++++ b/supabase/migrations/0008_agents.sql
+@@ -485,7 +485,7 @@ end $$;
+ -- Row Level Security and privileges. Nothing here is written directly by a client: only the functions above write.
+ -- ---------------------------------------------------------------------------------------------------------------
+ grant select on core.agents, core.agent_status, core.agent_jobs to authenticated;
+-grant select (id, agent_id, branch_id, expires_at, used_at, created_at) on core.agent_pairing_codes to authenticated;
++grant select (id, agent_id, branch_id, expires_at, used_at, created_at, deleted_at) on core.agent_pairing_codes to authenticated;
+ grant all on core.agents, core.agent_status, core.agent_pairing_codes, core.agent_jobs to service_role;
+ 
+ create policy agents_select on core.agents for select to authenticated
+diff --git a/supabase/tests/rls.sql b/supabase/tests/rls.sql
+index 4162b70..90a6b58 100644
+--- a/supabase/tests/rls.sql
++++ b/supabase/tests/rls.sql
+@@ -369,5 +369,312 @@ select tests.ok('Odia, Hindi and English text round-trips',
+ select tests.logout();
+ select tests.ok('database encoding is UTF-8', (select pg_encoding_to_char(encoding) from pg_database where datname = current_database()) = 'UTF8');
+ 
++-- ================================================================ M1: Local Agents
++create function tests.as_service() returns void language plpgsql as $$
++begin execute 'reset role'; perform set_config('request.jwt.claims', '', true); execute 'set local role service_role'; end $$;
++create function tests.mk_agent(p_name text, p_branch text) returns uuid language plpgsql as $$
++declare v_user uuid := gen_random_uuid(); v_agent uuid; v_b uuid;
++begin
++  select id into v_b from core.branches where code = p_branch;
++  insert into auth.users (id, email) values (v_user, p_name || '@agents.test');
++  insert into core.agents (branch_id, name, status, auth_user_id, paired_at) values (v_b, p_name, 'active', v_user, now()) returning id into v_agent;
++  insert into core.agent_status (agent_id, branch_id, hostname, version, last_heartbeat_at) values (v_agent, v_b, p_name || '-pc', '1.0.0', now());
++  insert into tests.users values (p_name, v_user, v_agent);
++  return v_agent;
++end $$;
++grant execute on function tests.as_service(), tests.mk_agent(text, text) to public;
++
++-- ---------------------------------------------------------------- 16. pairing
++select tests.login('teacher_a');
++select tests.throws('a teacher cannot add an agent', format('select core.create_agent(%L, ''Sneaky'')', :'b1'), '42501');
++select tests.logout();
++select tests.login('principal');
++select tests.throws('a principal cannot add an agent', format('select core.create_agent(%L, ''Sneaky'')', :'b1'), '42501');
++select tests.logout();
++
++select tests.login('admin');
++select tests.throws('an empty agent name is refused', format('select core.create_agent(%L, ''   '')', :'b1'), '22023');
++select (core.create_agent(:'b1', 'Front office') ->> 'pairing_code') as code1 \gset
++select (core.create_agent(:'b1', 'Staff room') ->> 'pairing_code') as code_staff \gset
++select tests.ok('the pairing code looks like XXXXX-XXXXX without look-alike characters', :'code1' ~ '^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$');
++select tests.ok('two codes are different', :'code1' <> :'code_staff');
++select tests.throws('the same name twice in a branch is refused', format('select core.create_agent(%L, ''front OFFICE'')', :'b1'), '23505');
++select (core.create_agent(:'b2', 'Front office') ->> 'agent_id') as agent_b2_name \gset
++select tests.pass('the same name in another branch is fine');
++select tests.ok('a new agent is pending', (select status from core.agents where name = 'Front office' and branch_id = :'b1') = 'pending');
++select tests.ok('the code lives about 15 minutes',
++  (select expires_at between now() + interval '14 minutes' and now() + interval '16 minutes' from core.agent_pairing_codes c join core.agents a on a.id = c.agent_id where a.name = 'Front office' and a.branch_id = :'b1' and c.deleted_at is null));
++select tests.throws('IT Admin cannot read the code hash', 'select code_hash from core.agent_pairing_codes', '42501');
++select tests.count_is('IT Admin can read code expiry (no hash)', 'select expires_at from core.agent_pairing_codes', 3);
++select tests.logout();
++select tests.ok('the code is never stored in clear',
++  not exists (select 1 from core.agent_pairing_codes where code_hash = :'code1' or code_hash = replace(:'code1', '-', ''))
++  and exists (select 1 from core.agent_pairing_codes where code_hash = core.hash_pairing_code(:'code1')));
++
++select tests.login('admin');
++select tests.throws('a login cannot redeem a code', format('select core.agent_redeem_pairing(%L)', :'code1'), '42501');
++select tests.throws('a login cannot complete a pairing', format('select core.agent_complete_registration(%L, gen_random_uuid(), ''h'', ''1'', ''[]'')', gen_random_uuid()), '42501');
++select tests.throws('a login cannot call the agent lookup', format('select core.agent_lookup(%L)', gen_random_uuid()), '42501');
++select tests.throws('a login cannot enqueue a job directly', format('select core.enqueue_agent_job(%L, ''ping'')', :'b1'), '42501');
++select tests.logout();
++
++select tests.as_service();
++select tests.ok('a wrong code gives nothing', core.agent_redeem_pairing('AAAAA-AAAAA') is null);
++select tests.ok('the real code works (lower case, no dash is accepted)', (core.agent_redeem_pairing(lower(replace(:'code1', '-', ''))) ->> 'agent_id') is not null);
++select tests.ok('a code works only once', core.agent_redeem_pairing(:'code1') is null);
++update core.agent_pairing_codes set expires_at = now() - interval '1 second' where code_hash = core.hash_pairing_code(:'code_staff');
++select tests.ok('an expired code gives nothing', core.agent_redeem_pairing(:'code_staff') is null);
++select tests.logout();
++
++select tests.login('admin');
++select (core.new_pairing_code(a.id) ->> 'pairing_code') as code_staff2 from core.agents a where a.name = 'Staff room' \gset
++select (core.new_pairing_code(a.id) ->> 'pairing_code') as code_staff3 from core.agents a where a.name = 'Staff room' \gset
++select tests.logout();
++select tests.as_service();
++select tests.ok('a newer code replaces the older one', core.agent_redeem_pairing(:'code_staff2') is null);
++select tests.ok('the newest code works', core.agent_redeem_pairing(:'code_staff3') is not null);
++select tests.logout();
++
++-- complete pairing for "Front office" (what the agent-register function does)
++select a.id as front_id from core.agents a where a.name = 'Front office' and a.branch_id = :'b1' \gset
++insert into auth.users (id, email) values ('aaaaaaaa-0000-4000-8000-000000000001', 'front@agents.test');
++select tests.as_service();
++select core.agent_complete_registration(:'front_id', 'aaaaaaaa-0000-4000-8000-000000000001', 'FRONT-PC', '1.0.0', '["ping"]'::jsonb);
++select tests.ok('pairing activates the agent', (select status from core.agents where id = :'front_id') = 'active');
++select tests.throws('an agent cannot be paired twice', format('select core.agent_complete_registration(%L, %L, ''h'', ''1'', ''[]'')', :'front_id', 'aaaaaaaa-0000-4000-8000-000000000001'), '22023');
++select tests.ok('agent_lookup tells the sign-in function what it needs', (core.agent_lookup(:'front_id') ->> 'status') = 'active');
++select tests.logout();
++select tests.ok('the first heartbeat row exists after pairing', (select version from core.agent_status where agent_id = :'front_id') = '1.0.0');
++
++select tests.login('admin');
++select tests.throws('a paired agent cannot get a new pairing code', format('select core.new_pairing_code(%L)', :'front_id'), '22023');
++select tests.logout();
++
++-- ---------------------------------------------------------------- 17. who may see agents
++select tests.login('teacher_a');
++select tests.count_is('a teacher sees no agents', 'select 1 from core.agents', 0);
++select tests.count_is('a teacher sees no agent status', 'select 1 from core.agent_status', 0);
++select tests.count_is('a teacher sees no jobs', 'select 1 from core.agent_jobs', 0);
++select tests.count_is('a teacher sees no overview rows', 'select 1 from core.agent_overview', 0);
++select tests.logout();
++select tests.login('chairman');
++select tests.count_is('the chairman does not see agents by default', 'select 1 from core.agents', 0);
++select tests.logout();
++select tests.login('admin');
++select tests.count_is('IT Admin sees every agent (3 so far)', 'select 1 from core.agent_overview', 3);
++select tests.ok('the overview marks a fresh heartbeat Online', (select online from core.agent_overview where id = :'front_id'));
++select tests.ok('a pending agent shows when its code expires', (select pairing_expires_at is not null from core.agent_overview where name = 'Front office' and branch_id = :'b2'));
++select tests.logout();
++update core.agent_status set last_heartbeat_at = now() - interval '10 minutes' where agent_id = :'front_id';
++select tests.login('admin');
++select tests.ok('an old heartbeat shows Offline', not (select online from core.agent_overview where id = :'front_id'));
++select tests.logout();
++
++-- ---------------------------------------------------------------- 18. agent isolation
++select tests.mk_agent('agent_a1', 'B1') as a1 \gset
++select tests.mk_agent('agent_a2', 'B1') as a2 \gset
++select tests.mk_agent('agent_b1', 'B2') as bb \gset
++select core.enqueue_agent_job(:'b1', 'ping', '{"n":1}') as job_open_a \gset
++select core.enqueue_agent_job(:'b1', 'ping', '{"n":2}', :'a2') as job_for_a2 \gset
++select core.enqueue_agent_job(:'b2', 'ping', '{"n":3}') as job_open_b \gset
++
++select tests.login('agent_a1');
++select tests.count_is('an agent sees only its own agent row', 'select 1 from core.agents', 1);
++select tests.count_is('an agent sees only open jobs of its own branch (not another branch, not a colleague''s)', 'select 1 from core.agent_jobs', 1);
++select tests.ok('the visible job is the open one', (select id from core.agent_jobs) = :'job_open_a');
++select tests.count_is('an agent reads no roles', 'select 1 from core.roles', 0);
++select tests.count_is('an agent reads no permissions', 'select 1 from core.permissions', 0);
++select tests.count_is('an agent reads no role permissions', 'select 1 from core.role_permissions', 0);
++select tests.count_is('an agent reads no modules', 'select 1 from core.modules', 0);
++select tests.count_is('an agent reads no settings', 'select 1 from core.settings', 0);
++select tests.count_is('an agent reads no branches', 'select 1 from core.branches', 0);
++select tests.count_is('an agent reads no staff', 'select 1 from core.staff', 0);
++select tests.count_is('an agent reads no notification channels', 'select 1 from core.notification_channels', 0);
++select tests.count_is('an agent reads no pairing codes', 'select expires_at from core.agent_pairing_codes', 0);
++select tests.ok('an agent is not a staff member', core.current_staff_id() is null);
++select tests.ok('an agent has no permissions', not core.has_permission('core.files.read'));
++select tests.ok('an agent has no staff access summary', core.my_access() is null);
++select tests.throws('an agent cannot write jobs directly', format('insert into core.agent_jobs (branch_id, type) values (%L, ''ping'')', :'b1'), '42501');
++select tests.throws('an agent cannot edit jobs directly', format('update core.agent_jobs set status = ''done'' where id = %L', :'job_open_a'), '42501');
++select tests.throws('an agent cannot edit agents directly', format('update core.agents set status = ''active'' where id = %L', :'a1'), '42501');
++select tests.throws('an agent cannot add agents', format('select core.create_agent(%L, ''x'')', :'b1'), '42501');
++select tests.throws('an agent cannot revoke an agent', format('select core.revoke_agent(%L)', :'a2'), '42501');
++select tests.throws('an agent cannot queue jobs', format('select core.enqueue_agent_job(%L, ''ping'')', :'b1'), '42501');
++select tests.throws('an agent cannot ping', format('select core.send_agent_ping(%L)', :'a2'), '42501');
++select tests.logout();
++
++select tests.login('teacher_a');
++select tests.throws('staff cannot claim agent jobs', 'select core.claim_agent_job()', '42501');
++select tests.throws('staff cannot send an agent heartbeat', 'select core.agent_heartbeat(''h'', ''1'', ''[]'', 1)', '42501');
++select tests.throws('staff cannot read agent config', 'select core.agent_config()', '42501');
++select tests.logout();
++select tests.login_anon();
++select tests.throws('the public cannot call the queue', 'select core.claim_agent_job()', '42501');
++select tests.logout();
++
++-- ---------------------------------------------------------------- 19. claiming
++select tests.login('agent_a1');
++select tests.ok('a type filter skips other kinds of job', core.claim_agent_job(array['print.pdf']) is null);
++select tests.ok('a claim returns the open job of the branch', (core.claim_agent_job(array['ping']) ->> 'id')::uuid = :'job_open_a');
++select tests.ok('the claimed job carries its payload and attempt', (select payload ->> 'n' = '1' and attempts = 1 and status = 'claimed' and agent_id = :'a1' from core.agent_jobs where id = :'job_open_a'));
++select tests.ok('a colleague''s job and another branch''s job are not given out', core.claim_agent_job() is null);
++select tests.logout();
++select tests.login('agent_a2');
++select tests.ok('a targeted job goes to its agent', (core.claim_agent_job() ->> 'id')::uuid = :'job_for_a2');
++select tests.logout();
++select tests.login('agent_b1');
++select tests.ok('the other branch''s agent gets the other branch''s job', (core.claim_agent_job() ->> 'id')::uuid = :'job_open_b');
++select tests.logout();
++
++-- many jobs, many claims: never the same job twice
++select core.enqueue_agent_job(:'b1', 'ping', jsonb_build_object('n', 10 + g)) from generate_series(1, 5) g;
++select tests.login('agent_a1');
++create temp table claimed_ids (id uuid);
++grant all on claimed_ids to public;
++insert into claimed_ids select (core.claim_agent_job() ->> 'id')::uuid from generate_series(1, 6);
++select tests.ok('five jobs are claimed once each; the sixth claim finds nothing',
++  (select count(id) = 5 and count(distinct id) = 5 from claimed_ids));
++select tests.logout();
++select core.enqueue_agent_job(:'b1', 'ping', '{}') as job_later \gset
++update core.agent_jobs set run_after = now() + interval '1 hour' where id = :'job_later';
++select tests.login('agent_a1');
++select tests.ok('a job scheduled for later is not given out yet', core.claim_agent_job() is null);
++select tests.logout();
++update core.agent_jobs set status = 'cancelled' where id = :'job_later';
++
++-- ---------------------------------------------------------------- 20. reporting results
++select tests.login('agent_a2');
++select tests.throws('only the claiming agent can report on a job', format('select core.report_agent_job(%L, ''done'')', :'job_open_a'), '42501');
++select tests.throws('an unknown outcome is refused', format('select core.report_agent_job(%L, ''maybe'')', :'job_for_a2'), '22023');
++select tests.throws('a result over 64 KB is refused', format('select core.report_agent_job(%L, ''done'', jsonb_build_object(''x'', repeat(''a'', 70000)))', :'job_for_a2'), '54000');
++select tests.ok('claimed becomes running', (core.report_agent_job(:'job_for_a2', 'running') ->> 'status') = 'running');
++select tests.ok('running becomes done with a result', (core.report_agent_job(:'job_for_a2', 'done', '{"pong":true}') ->> 'status') = 'done');
++select tests.ok('the result is stored with a finish time', (select result ->> 'pong' = 'true' and finished_at is not null from core.agent_jobs where id = :'job_for_a2'));
++select tests.ok('reporting again after it finished changes nothing', (core.report_agent_job(:'job_for_a2', 'failed', null, 'late') ->> 'ignored') = 'true');
++select tests.ok('a finished job stays done', (select status from core.agent_jobs where id = :'job_for_a2') = 'done');
++select tests.logout();
++
++-- retry with delay, then permanent failure
++select core.enqueue_agent_job(:'b1', 'flaky', '{}', null, 30, 2) as job_flaky \gset
++select tests.login('agent_a1');
++select tests.ok('the flaky job is claimed (try 1)', (core.claim_agent_job(array['flaky']) ->> 'id')::uuid = :'job_flaky');
++select tests.ok('a failure with retry goes back to the queue', (core.report_agent_job(:'job_flaky', 'failed', null, 'printer busy', true) ->> 'status') = 'queued');
++select tests.ok('the retry waits before it is offered again', core.claim_agent_job(array['flaky']) is null);
++select tests.ok('the wait is about 30 seconds and the last error is kept', (select run_after > now() + interval '20 seconds' and error = 'printer busy' and agent_id is null from core.agent_jobs where id = :'job_flaky'));
++select tests.logout();
++update core.agent_jobs set run_after = now() where id = :'job_flaky';
++select tests.login('agent_a1');
++select tests.ok('after the wait it is claimed again (try 2)', (core.claim_agent_job(array['flaky']) ->> 'attempts')::int = 2);
++select tests.ok('out of tries means failed for good', (core.report_agent_job(:'job_flaky', 'failed', null, 'printer jammed', true) ->> 'status') = 'failed');
++select tests.logout();
++select tests.login('admin');
++select tests.ok('the failure reason is visible to IT Admin', (select error from core.agent_jobs where id = :'job_flaky') = 'printer jammed');
++select tests.logout();
++
++-- ---------------------------------------------------------------- 21. cancelling
++select core.enqueue_agent_job(:'b1', 'slow', '{}') as job_q \gset
++select core.enqueue_agent_job(:'b1', 'slow', '{}') as job_r \gset
++select tests.login('teacher_a');
++select tests.throws('a teacher cannot cancel a job', format('select core.cancel_agent_job(%L)', :'job_q'), '42501');
++select tests.logout();
++select tests.login('admin');
++select tests.ok('a queued job is cancelled at once', core.cancel_agent_job(:'job_q') = 'cancelled');
++select tests.ok('a cancelled job never gets claimed', (select status = 'cancelled' and finished_at is not null from core.agent_jobs where id = :'job_q'));
++select tests.logout();
++select tests.login('agent_a1');
++select tests.ok('the agent claims the other slow job', (core.claim_agent_job(array['slow']) ->> 'id')::uuid = :'job_r');
++select tests.logout();
++select tests.login('admin');
++select tests.ok('a running job is asked to stop', core.cancel_agent_job(:'job_r') = 'cancel_requested');
++select tests.throws('a finished job cannot be cancelled', format('select core.cancel_agent_job(%L)', :'job_q'), '22023');
++select tests.logout();
++select tests.login('agent_a1');
++select tests.ok('the agent can see the stop request', (select cancel_requested from core.agent_jobs where id = :'job_r'));
++select tests.ok('the agent reports it stopped', (core.report_agent_job(:'job_r', 'cancelled', null, 'Stopped on request.') ->> 'status') = 'cancelled');
++select tests.logout();
++
++-- ---------------------------------------------------------------- 22. timeouts
++select core.enqueue_agent_job(:'b1', 'hang', '{}', null, 10, 2) as job_hang \gset
++select tests.login('agent_a1');
++select tests.ok('the hanging job is claimed', (core.claim_agent_job(array['hang']) ->> 'id')::uuid = :'job_hang');
++select tests.logout();
++update core.agent_jobs set claimed_at = now() - interval '5 minutes' where id = :'job_hang';
++select tests.login('agent_a2');
++select core.agent_heartbeat('A2-PC', '1.0.0', '["ping"]', 1000);
++select tests.ok('a job past its time limit goes back to the queue with a delay', (select status = 'queued' and agent_id is null and error like 'The job took too long%' and run_after > now() from core.agent_jobs where id = :'job_hang'));
++select tests.logout();
++update core.agent_jobs set run_after = now() where id = :'job_hang';
++select tests.login('agent_a2');
++select tests.ok('another agent takes it over (try 2)', (core.claim_agent_job(array['hang']) ->> 'attempts')::int = 2);
++select tests.logout();
++update core.agent_jobs set claimed_at = now() - interval '5 minutes' where id = :'job_hang';
++select tests.login('agent_a1');
++select tests.ok('timing out on the last try fails the job', core.claim_agent_job(array['hang']) is null);
++select tests.logout();
++select tests.ok('the job is failed for good', (select status from core.agent_jobs where id = :'job_hang') = 'failed');
++
++-- ---------------------------------------------------------------- 23. heartbeat, config, audit
++select count(*) as audit_before from core.audit_log where table_name = 'agent_status' \gset
++select tests.login('agent_a1');
++select tests.ok('a heartbeat is accepted', (core.agent_heartbeat('A1-PC', '1.2.3', '["ping","print.pdf"]', 5000000000) ->> 'ok') = 'true');
++select tests.ok('capabilities, version and disk are recorded', (select version = '1.2.3' and capabilities ? 'print.pdf' and free_disk_bytes = 5000000000 and hostname = 'A1-PC' from core.agent_status where agent_id = :'a1'));
++select tests.ok('the agent can read its settings from the database', (core.agent_config() ->> 'heartbeat_seconds')::int = 60 and (core.agent_config() ->> 'poll_seconds')::int = 30);
++select tests.logout();
++select tests.ok('heartbeats do not flood the audit log', (select count(*) from core.audit_log where table_name = 'agent_status') = :audit_before);
++select tests.ok('the audit log records who added an agent', exists (select 1 from core.audit_log where table_name = 'agents' and action = 'insert' and actor_staff_id = tests.sid('admin') and new_values ->> 'name' = 'Front office'));
++select tests.ok('the audit log records jobs', exists (select 1 from core.audit_log where table_name = 'agent_jobs' and action = 'update'));
++select tests.ok('agent_jobs is in the Realtime publication', exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'core' and tablename = 'agent_jobs'));
++
++-- ---------------------------------------------------------------- 24. ping
++select tests.login('teacher_a');
++select tests.throws('a teacher cannot ping an agent', format('select core.send_agent_ping(%L)', :'a1'), '42501');
++select tests.logout();
++select tests.login('admin');
++select core.send_agent_ping(:'a1') as ping_job \gset
++select tests.ok('a ping is a short job for that agent only', (select type = 'ping' and target_agent_id = :'a1' and max_attempts = 1 and timeout_seconds = 30 and requested_by = tests.sid('admin') from core.agent_jobs where id = :'ping_job'));
++select tests.throws('a pending agent cannot be pinged', format('select core.send_agent_ping(%L)', :'agent_b2_name'), '22023');
++select tests.logout();
++select tests.login('agent_a2');
++select tests.ok('another agent never receives that ping', (select count(*) from core.agent_jobs where id = :'ping_job') = 0);
++select tests.logout();
++
++-- ---------------------------------------------------------------- 25. revoking
++select tests.login('teacher_a');
++select tests.throws('a teacher cannot revoke an agent', format('select core.revoke_agent(%L)', :'a1'), '42501');
++select tests.logout();
++select core.enqueue_agent_job(:'b1', 'ping', '{"n":99}') as job_inflight \gset
++select tests.login('agent_a1');
++select tests.ok('the agent takes some work before it is revoked', (core.claim_agent_job(array['ping']) is not null));
++select tests.logout();
++select tests.login('admin');
++select core.revoke_agent(:'a1');
++select core.revoke_agent(:'a1');
++select tests.pass('revoking twice is harmless');
++select tests.ok('the agent is marked revoked', (select status = 'revoked' and revoked_at is not null and revoked_by = tests.sid('admin') from core.agents where id = :'a1'));
++select tests.ok('work meant only for it is cancelled', (select status = 'cancelled' from core.agent_jobs where id = :'ping_job'));
++select tests.ok('its open work goes back to the queue for the others', (select status = 'queued' and agent_id is null from core.agent_jobs where id = :'job_inflight'));
++select tests.ok('the revoke is in the audit log under the admin''s name', exists (select 1 from core.audit_log where table_name = 'agents' and row_id = :'a1' and action = 'update' and actor_staff_id = tests.sid('admin') and new_values ->> 'status' = 'revoked'));
++select tests.logout();
++select tests.login('agent_a1');
++select tests.throws('a revoked agent cannot claim', 'select core.claim_agent_job()', '42501');
++select tests.throws('a revoked agent cannot send a heartbeat', 'select core.agent_heartbeat(''h'', ''1'', ''[]'', 1)', '42501');
++select tests.throws('a revoked agent cannot read its config', 'select core.agent_config()', '42501');
++select tests.count_is('a revoked agent sees no agents', 'select 1 from core.agents', 0);
++select tests.count_is('a revoked agent sees no jobs', 'select 1 from core.agent_jobs', 0);
++select tests.logout();
++select tests.login('agent_a2');
++select tests.ok('the colleague takes over the released work', (core.claim_agent_job(array['ping']) ->> 'id')::uuid = :'job_inflight');
++select tests.logout();
++select tests.as_service();
++select tests.ok('a revoked agent is reported as revoked to the sign-in function', (core.agent_lookup(:'a1') ->> 'status') = 'revoked');
++select tests.logout();
++
++-- ---------------------------------------------------------------- 26. permission keys
++select tests.ok('the two agent permissions exist', (select count(*) from core.permissions where key in ('core.agents.view', 'core.agents.manage')) = 2);
++select tests.ok('no role except IT Admin holds them by default', not exists (select 1 from core.role_permissions rp join core.permissions p on p.id = rp.permission_id where p.key like 'core.agents.%'));
++select tests.login('principal');
++select tests.ok('a principal does not have them', not core.has_permission('core.agents.view', :'b1') and not core.has_permission('core.agents.manage', :'b1'));
++select tests.logout();
++
+ \echo ALL RLS TESTS PASSED
+ rollback;
+-- 
+2.43.0
+

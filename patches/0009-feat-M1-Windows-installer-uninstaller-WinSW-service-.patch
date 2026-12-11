@@ -1,0 +1,272 @@
+From 69b9df440ff44f3e61b14213477835749bbae2eb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 05:02:31 +0000
+Subject: [PATCH 09/13] feat(M1): Windows installer, uninstaller, WinSW service
+ definition, port check
+
+---
+ agent/windows/README.txt      |  30 +++++++++
+ agent/windows/check-ports.ps1 |  17 +++++
+ agent/windows/install.ps1     | 118 ++++++++++++++++++++++++++++++++++
+ agent/windows/nkps-agent.xml  |  25 +++++++
+ agent/windows/uninstall.ps1   |  30 +++++++++
+ 5 files changed, 220 insertions(+)
+ create mode 100644 agent/windows/README.txt
+ create mode 100644 agent/windows/check-ports.ps1
+ create mode 100644 agent/windows/install.ps1
+ create mode 100644 agent/windows/nkps-agent.xml
+ create mode 100644 agent/windows/uninstall.ps1
+
+diff --git a/agent/windows/README.txt b/agent/windows/README.txt
+new file mode 100644
+index 0000000..94313fd
+--- /dev/null
++++ b/agent/windows/README.txt
+@@ -0,0 +1,30 @@
++NKPS Local Agent
++================
++
++A small background program for a branch office computer. It connects OUT to the school portal over HTTPS and does
++jobs the portal sends it (printing and similar later on). It opens no ports and needs no firewall change.
++
++Before you start (in the portal, as IT Admin)
++  Administration > Local agents > Add agent. Pick the branch, name the computer, and note the pairing code.
++  The code works once and for about 15 minutes.
++
++Install (on the branch computer, Windows 10 or later, 64-bit)
++  1. Unpack this whole zip into a folder, for example C:\Temp\NKPS-Agent.
++  2. Open PowerShell as Administrator in that folder.
++  3. Run:
++       .\install.ps1 -SupabaseUrl https://YOUR-PROJECT.supabase.co -AnonKey YOUR_PUBLIC_ANON_KEY -PairingCode ABCDE-FGH23 -ReleaseBaseUrl https://YOUR-RELEASE-ADDRESS
++     (-ReleaseBaseUrl is where signed updates are published; leave it out to switch automatic updates off.)
++  4. The agent should show as Online in the portal within a minute or two.
++
++Check it
++  Get-Service NKPSAgent
++  Get-Content "$env:ProgramData\NKPS-Agent\logs\agent.log" -Tail 20
++  .\check-ports.ps1          (shows the agent listens on no port)
++
++Update
++  Automatic: the agent checks for a new signed release about once a day, installs it and restarts itself. If a new
++  version fails to start three times, the previous version comes back by itself.
++
++Remove
++  .\uninstall.ps1            (add -RemoveData to delete settings, logs and the saved credential)
++  Then revoke the agent in the portal.
+diff --git a/agent/windows/check-ports.ps1 b/agent/windows/check-ports.ps1
+new file mode 100644
+index 0000000..8c72afa
+--- /dev/null
++++ b/agent/windows/check-ports.ps1
+@@ -0,0 +1,17 @@
++<#
++.SYNOPSIS
++  Shows that the agent listens on no network port. Run in PowerShell as Administrator while the service is running.
++  Expected result: "No listening ports" for the service and its child processes.
++#>
++$ErrorActionPreference = 'Stop'
++$svc = Get-CimInstance Win32_Service -Filter "Name='NKPSAgent'"
++if (-not $svc -or $svc.ProcessId -eq 0) { Write-Host 'The NKPSAgent service is not running.' -ForegroundColor Yellow; exit 1 }
++$ids = @($svc.ProcessId) + @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($svc.ProcessId)" | ForEach-Object { $_.ProcessId })
++Write-Host "Checking process ids: $($ids -join ', ')"
++$tcp = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess })
++$udp = @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess })
++if ($tcp.Count -eq 0 -and $udp.Count -eq 0) { Write-Host 'No listening ports. Good.' -ForegroundColor Green; exit 0 }
++$tcp | Format-Table LocalAddress, LocalPort, OwningProcess
++$udp | Format-Table LocalAddress, LocalPort, OwningProcess
++Write-Host 'The agent should not listen on any port.' -ForegroundColor Red
++exit 1
+diff --git a/agent/windows/install.ps1 b/agent/windows/install.ps1
+new file mode 100644
+index 0000000..7ed1044
+--- /dev/null
++++ b/agent/windows/install.ps1
+@@ -0,0 +1,118 @@
++<#
++.SYNOPSIS
++  Installs the NKPS Local Agent as a Windows service on this computer and pairs it with the portal.
++
++.DESCRIPTION
++  Run from the unpacked install bundle, in PowerShell opened as Administrator:
++
++    .\install.ps1 -SupabaseUrl https://xxxx.supabase.co -AnonKey <public anon key> -PairingCode ABCDE-FGH23
++
++  What it does: copies the program to Program Files, keeps its settings and logs in ProgramData, pairs with the
++  portal using the one-time code (the credential is encrypted with Windows DPAPI), installs and starts the service.
++  The service only connects OUT to the internet (HTTPS). It opens no ports and needs no firewall rule.
++
++  -RunAs LocalService (default): a low-privilege built-in account. It can use printers installed for the whole computer.
++  -RunAs LocalSystem: use only if printing needs it (printers added for one Windows user are not visible to LocalService).
++#>
++[CmdletBinding()]
++param(
++  [Parameter(Mandatory = $true)][string]$SupabaseUrl,
++  [Parameter(Mandatory = $true)][string]$AnonKey,
++  [string]$PairingCode,
++  [string]$ReleaseBaseUrl = '',
++  [ValidateSet('LocalService', 'LocalSystem')][string]$RunAs = 'LocalService',
++  [string]$InstallDir = (Join-Path $env:ProgramFiles 'NKPS-Agent'),
++  [string]$DataDir = (Join-Path $env:ProgramData 'NKPS-Agent')
++)
++$ErrorActionPreference = 'Stop'
++$ServiceName = 'NKPSAgent'
++# SHA-256 of winsw.exe v2.12.0 (WinSW-x64.exe from github.com/winsw/winsw). The installer refuses any other file.
++$WinSwSha256 = '05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da'
++
++function Say($m) { Write-Host "  $m" }
++function Fail($m) { Write-Host "`nInstall stopped: $m" -ForegroundColor Red; exit 1 }
++
++# ---- 0. checks -----------------------------------------------------------------------------------------------------
++$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
++if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Fail 'Open PowerShell as Administrator and run this again.' }
++if (-not [Environment]::Is64BitOperatingSystem) { Fail 'This agent needs 64-bit Windows 10 or later.' }
++if ([Environment]::OSVersion.Version.Major -lt 10) { Fail 'This agent needs Windows 10 or later.' }
++if ($SupabaseUrl -notmatch '^https://') { Fail 'The portal address must start with https://' }
++if ($ReleaseBaseUrl -and $ReleaseBaseUrl -notmatch '^https://') { Fail 'The release address must start with https://' }
++
++$here = Split-Path -Parent $MyInvocation.MyCommand.Path
++foreach ($f in 'runtime\node.exe', 'runtime\winsw.exe', 'launcher.cjs', 'nkps-agent.xml') {
++  if (-not (Test-Path (Join-Path $here $f))) { Fail "The bundle is incomplete: $f is missing. Unpack the whole zip first." }
++}
++$release = Get-ChildItem (Join-Path $here 'releases') -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1
++if (-not $release) { Fail 'The bundle has no release folder.' }
++$hash = (Get-FileHash (Join-Path $here 'runtime\winsw.exe') -Algorithm SHA256).Hash.ToLower()
++if ($hash -ne $WinSwSha256) { Fail 'winsw.exe is not the expected file (checksum differs). Download the bundle again.' }
++
++if (-not $PairingCode) { $PairingCode = Read-Host 'Pairing code from the portal (Administration, Local agents, Add agent)' }
++
++Write-Host "`nInstalling NKPS Local Agent $($release.Name)" -ForegroundColor Cyan
++
++# ---- 1. stop an existing install -----------------------------------------------------------------------------------
++$existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
++if ($existing) {
++  Say 'An agent is already installed here; replacing it (its pairing is kept unless you pair again).'
++  if ($existing.Status -ne 'Stopped') { Stop-Service $ServiceName -Force; $existing.WaitForStatus('Stopped', '00:00:30') }
++  & (Join-Path $InstallDir "$ServiceName.exe") uninstall | Out-Null
++}
++
++# ---- 2. program files (read-only for the service) -----------------------------------------------------------------
++Say "Copying the program to $InstallDir"
++New-Item -ItemType Directory -Force -Path $InstallDir, (Join-Path $InstallDir 'runtime') | Out-Null
++Copy-Item (Join-Path $here 'runtime\node.exe') (Join-Path $InstallDir 'runtime\node.exe') -Force
++Copy-Item (Join-Path $here 'launcher.cjs') (Join-Path $InstallDir 'launcher.cjs') -Force
++Copy-Item (Join-Path $here 'runtime\winsw.exe') (Join-Path $InstallDir "$ServiceName.exe") -Force
++$xml = (Get-Content (Join-Path $here 'nkps-agent.xml') -Raw).Replace('{{DATA_DIR}}', $DataDir)
++[IO.File]::WriteAllText((Join-Path $InstallDir "$ServiceName.xml"), $xml, (New-Object Text.UTF8Encoding $false))
++
++# ---- 3. data folder: settings, logs, releases, the encrypted credential -------------------------------------------
++Say "Preparing $DataDir"
++New-Item -ItemType Directory -Force -Path $DataDir, (Join-Path $DataDir 'logs'), (Join-Path $DataDir 'releases') | Out-Null
++$target = Join-Path $DataDir "releases\$($release.Name)"
++if (Test-Path $target) { Remove-Item $target -Recurse -Force }
++Copy-Item $release.FullName $target -Recurse
++Remove-Item (Join-Path $DataDir 'release-state.json') -ErrorAction SilentlyContinue   # start from this release
++$config = @{ supabaseUrl = $SupabaseUrl.TrimEnd('/'); supabaseAnonKey = $AnonKey; releaseBaseUrl = $ReleaseBaseUrl.TrimEnd('/'); logLevel = 'info' } | ConvertTo-Json
++[IO.File]::WriteAllText((Join-Path $DataDir 'config.json'), $config, (New-Object Text.UTF8Encoding $false))
++
++$account = if ($RunAs -eq 'LocalSystem') { 'NT AUTHORITY\SYSTEM' } else { 'NT AUTHORITY\LOCAL SERVICE' }
++# Only administrators, SYSTEM and the service account may touch this folder (it holds the credential and the code it runs).
++& icacls $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${account}:(OI)(CI)M" | Out-Null
++if ($LASTEXITCODE -ne 0) { Fail 'Could not set permissions on the data folder.' }
++
++# ---- 4. pair --------------------------------------------------------------------------------------------------------
++Say 'Pairing with the portal'
++$env:NKPS_AGENT_HOME = $DataDir
++$node = Join-Path $InstallDir 'runtime\node.exe'
++& $node (Join-Path $InstallDir 'launcher.cjs') register --code $PairingCode
++if ($LASTEXITCODE -ne 0) { Fail 'Pairing did not work. Check the code (it works once, for about 15 minutes) and the portal address, then run this again.' }
++
++# ---- 5. service ----------------------------------------------------------------------------------------------------
++Say 'Installing the service'
++& (Join-Path $InstallDir "$ServiceName.exe") install
++if ($LASTEXITCODE -ne 0) { Fail 'Windows would not install the service.' }
++& sc.exe config $ServiceName obj= $account | Out-Null
++if ($LASTEXITCODE -ne 0) { Fail "Could not set the service account to $account." }
++& sc.exe description $ServiceName 'Runs jobs sent from the NKPS portal. Connects out only; opens no ports.' | Out-Null
++Start-Service $ServiceName
++
++# ---- 6. check it came up --------------------------------------------------------------------------------------------
++Say 'Waiting for the agent to connect (up to 90 seconds)'
++$log = Join-Path $DataDir 'logs\agent.log'
++$ok = $false
++for ($i = 0; $i -lt 45; $i++) {
++  Start-Sleep -Seconds 2
++  if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'connected to the portal' -Quiet)) { $ok = $true; break }
++}
++if ($ok) {
++  Write-Host "`nDone. The agent is running and connected. It should show as Online in the portal." -ForegroundColor Green
++} else {
++  Write-Host "`nThe service is installed but has not reported to the portal yet." -ForegroundColor Yellow
++  Write-Host "Look at: $log" -ForegroundColor Yellow
++  exit 2
++}
+diff --git a/agent/windows/nkps-agent.xml b/agent/windows/nkps-agent.xml
+new file mode 100644
+index 0000000..c5b8cbb
+--- /dev/null
++++ b/agent/windows/nkps-agent.xml
+@@ -0,0 +1,25 @@
++<!--
++  Service definition for WinSW (https://github.com/winsw/winsw). install.ps1 copies winsw.exe next to this file as
++  NKPSAgent.exe (WinSW reads NKPSAgent.xml beside it), fills in {{DATA_DIR}}, then runs: NKPSAgent.exe install
++-->
++<service>
++  <id>NKPSAgent</id>
++  <name>NKPS Local Agent</name>
++  <description>Runs jobs sent from the NKPS portal, such as printing. Connects out to the portal and opens no ports.</description>
++  <executable>%BASE%\runtime\node.exe</executable>
++  <arguments>"%BASE%\launcher.cjs" run</arguments>
++  <env name="NKPS_AGENT_HOME" value="{{DATA_DIR}}"/>
++  <startmode>Automatic</startmode>
++  <stoptimeout>15 sec</stoptimeout>
++  <!-- If the agent stops with an error (including "restart me, an update is ready"), start it again. -->
++  <onfailure action="restart" delay="10 sec"/>
++  <onfailure action="restart" delay="30 sec"/>
++  <onfailure action="restart" delay="60 sec"/>
++  <resetfailure>1 hour</resetfailure>
++  <!-- Service-manager logs go beside the agent's own log, so Program Files stays read-only. -->
++  <logpath>{{DATA_DIR}}\logs</logpath>
++  <log mode="roll-by-size">
++    <sizeThreshold>5120</sizeThreshold>
++    <keepFiles>3</keepFiles>
++  </log>
++</service>
+diff --git a/agent/windows/uninstall.ps1 b/agent/windows/uninstall.ps1
+new file mode 100644
+index 0000000..a7b1001
+--- /dev/null
++++ b/agent/windows/uninstall.ps1
+@@ -0,0 +1,30 @@
++<#
++.SYNOPSIS
++  Removes the NKPS Local Agent service from this computer. Run in PowerShell as Administrator.
++  Also revoke the agent in the portal (Administration, Local agents, Revoke) so its login stops working.
++  -RemoveData also deletes settings, logs and the saved credential.
++#>
++[CmdletBinding()]
++param(
++  [switch]$RemoveData,
++  [string]$InstallDir = (Join-Path $env:ProgramFiles 'NKPS-Agent'),
++  [string]$DataDir = (Join-Path $env:ProgramData 'NKPS-Agent')
++)
++$ErrorActionPreference = 'Stop'
++$ServiceName = 'NKPSAgent'
++$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
++if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Write-Host 'Open PowerShell as Administrator and run this again.' -ForegroundColor Red; exit 1 }
++
++$svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
++if ($svc) {
++  if ($svc.Status -ne 'Stopped') { Stop-Service $ServiceName -Force; $svc.WaitForStatus('Stopped', '00:00:30') }
++  $wrapper = Join-Path $InstallDir "$ServiceName.exe"
++  if (Test-Path $wrapper) { & $wrapper uninstall | Out-Null } else { & sc.exe delete $ServiceName | Out-Null }
++  Write-Host 'Service removed.'
++} else {
++  Write-Host 'No agent service was installed.'
++}
++if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force; Write-Host "Removed $InstallDir" }
++if ($RemoveData -and (Test-Path $DataDir)) { Remove-Item $DataDir -Recurse -Force; Write-Host "Removed $DataDir" }
++elseif (Test-Path $DataDir) { Write-Host "Kept $DataDir (settings, logs, saved credential). Use -RemoveData to delete it." }
++Write-Host 'Remember to revoke this agent in the portal.' -ForegroundColor Yellow
+-- 
+2.43.0
+

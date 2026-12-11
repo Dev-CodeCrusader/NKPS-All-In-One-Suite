@@ -1,0 +1,25 @@
+From d3deb6438b3fae0b4a5cea95bebff4831b0fb7e3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 10:40:11 +0000
+Subject: [PATCH 12/13] docs(M1): correct integration test count
+
+---
+ docs/PROGRESS.md | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/docs/PROGRESS.md b/docs/PROGRESS.md
+index e09d893..833a66b 100644
+--- a/docs/PROGRESS.md
++++ b/docs/PROGRESS.md
+@@ -126,7 +126,7 @@ Database tests need a throwaway PostgreSQL 16 (not your real Supabase):
+ ```bash
+ export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+ scripts/db/test.sh                        # migrations on an empty DB, "no table without RLS", RLS tests (242 checks)
+-POSTGREST_BIN=/path/to/postgrest scripts/db/integration.sh    # real PostgREST: web API code, Worker and Local Agent, including the built agent as its own process (61 tests; needs psql and iproute2's ss)
++POSTGREST_BIN=/path/to/postgrest scripts/db/integration.sh    # real PostgREST: web API code, Worker and Local Agent, including the built agent as its own process (62 tests; needs psql and iproute2's ss)
+ scripts/e2e/run.sh                        # optional real-browser check at 360 px and desktop (62 checks); first run: cd scripts/e2e && npm install
+ ```
+ 
+-- 
+2.43.0
+

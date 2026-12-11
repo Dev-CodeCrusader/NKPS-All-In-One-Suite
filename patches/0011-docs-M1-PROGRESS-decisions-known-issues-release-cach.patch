@@ -1,0 +1,150 @@
+From ec70581009f2455e7cf10e2d92ff4598b3db5ab9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 10:36:31 +0000
+Subject: [PATCH 11/13] docs(M1): PROGRESS, decisions, known issues; release
+ cache headers
+
+---
+ .github/workflows/release-agent.yml |  8 +++-
+ docs/PROGRESS.md                    | 67 ++++++++++++++++++++++++++---
+ 2 files changed, 68 insertions(+), 7 deletions(-)
+
+diff --git a/.github/workflows/release-agent.yml b/.github/workflows/release-agent.yml
+index 52c3a3d..5756909 100644
+--- a/.github/workflows/release-agent.yml
++++ b/.github/workflows/release-agent.yml
+@@ -66,8 +66,12 @@ jobs:
+           BUCKET: ${{ vars.AGENT_RELEASE_BUCKET }}
+         run: |
+           cd agent/dist/publish
+-          for f in nkps-agent-app-*.zip latest.json.sig latest.json; do
+-            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --remote
++          # The packages never change once published; the two manifest files must never be served from a stale cache.
++          for f in nkps-agent-app-*.zip; do
++            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --cache-control "public, max-age=31536000, immutable" --remote
++          done
++          for f in latest.json.sig latest.json; do
++            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --cache-control "no-cache" --remote
+           done
+ 
+       - name: Attach the first-install bundle to a GitHub release
+diff --git a/docs/PROGRESS.md b/docs/PROGRESS.md
+index 78ed419..e09d893 100644
+--- a/docs/PROGRESS.md
++++ b/docs/PROGRESS.md
+@@ -6,7 +6,7 @@ Update this file at the end of every session. Keep it short and factual.
+ | Milestone | Status | Last updated | Notes |
+ |---|---|---|---|
+ | M0 Foundation | **built and tested locally; not yet deployed** | 2026-12-06 | All acceptance items are built and tested here. The live checks need the real Supabase, Cloudflare and Hostinger accounts: follow `docs/DEPLOY.md`, then `docs/DEPLOY.md` section 9. See "Not verified" under Known issues. |
+-| M1 Local Agent skeleton | not started | | |
++| M1 Local Agent skeleton | **built and tested locally; Windows install not verified** | 2026-12-09 | Database, Edge Functions, agent, updater, admin screen, installer scripts and release workflow are built. Everything that can run on Linux was run (see below). The Windows installer, the service, DPAPI, Supabase Auth and Realtime have not been exercised: see "M1: not verified" under Known issues and `docs/AGENT.md`. |
+ | M2 Print Service | not started | | |
+ | M3 Attendance (web and rules) | not started | | |
+ | M4 Android app and Attendance | not started | | |
+@@ -30,6 +30,30 @@ Update this file at the end of every session. Keep it short and factual.
+ - **Web app:** shell (sidebar and drawer, top bar, branch switcher, notification bell with live updates, user menu), sign-in, forced password change, installable PWA with an update prompt, module registry with automatic discovery, and the IT Admin screens: Home (storage card, test notification), Branches, Staff, Roles matrix, Per-user permissions, Modules, Settings, Audit log, Storage (with an upload tester). Upload helper `uploadFile(file, { bucket, kind })` (photos to small WebP plus 96 px thumbnail, scans to JPEG, hash, de-dupe).
+ - **Deploy:** `deploy-web.yml` (SFTP, staging then swap, previous version kept, one-click rollback), `.htaccess`, daily `keep-alive.yml`, manual `deploy-supabase.yml` and `deploy-worker.yml`, `docs/DEPLOY.md`, `docs/ADDING-A-MODULE.md`.
+ 
++### M1: what is done
++- **Database** (`0008_agents.sql`): `core.agents`, `agent_status` (latest heartbeat, kept out of the audit log), `agent_pairing_codes` (hash only), `agent_jobs`; view `agent_overview` (Online/Offline worked out on the server). RPCs: `create_agent`, `new_pairing_code`, `revoke_agent`, `send_agent_ping`, `cancel_agent_job` (portal); `agent_heartbeat`, `agent_config`, `claim_agent_job` (atomic, `FOR UPDATE SKIP LOCKED`), `report_agent_job` (retry with 30 s / 60 s / 2 min waits, time-limit reaper) (agent); `agent_redeem_pairing`, `agent_complete_registration`, `agent_lookup` (Edge Functions only); `enqueue_agent_job` (for later modules' own functions, not callable from the browser). Permissions `core.agents.view` and `core.agents.manage` (IT Admin only by default). Settings group `agent`. Table in the Realtime publication.
++- **Edge Functions** `agent-register` and `agent-auth` (logic in `handler.ts`, pure and unit-tested; `index.ts` wires Deno). Both are public (`verify_jwt = false`): the pairing code or the credential is the proof.
++- **Agent** (`agent/`, TypeScript, esbuild to `launcher.cjs` + `agent.js`): config, DPAPI secret store, rotating JSON logs with secret redaction, heartbeat, Realtime hint + 30 s polling with exponential backoff, job runner (time limit, cancel, retry classification, result size cap), handler registry with `ping`, signed auto-update with rollback, CLI (`run`, `register`, `status`, `check-update`, `version`).
++- **Windows** (`agent/windows/`): `install.ps1`, `uninstall.ps1`, `check-ports.ps1`, WinSW service definition, README. **`release-agent.yml`** builds, signs and publishes; **`ci.yml`** now runs on Node 22 and 24, bundles the agent and type-checks the new functions with Deno.
++- **Web:** *Administration, Local agents*: list with Online/Offline, version, last seen, computer and free disk; add agent with a one-time pairing code; new code; send ping (shows the reply time); recent jobs with cancel; revoke with confirmation. Refreshes every 15 s.
++- **Docs:** `docs/AGENT.md` (how it works, install, account trade-off, releasing, adding a job type, troubleshooting).
++
++### M1: acceptance criteria, one by one
++| Criterion | Result |
++|---|---|
++| Installer registers the agent and it shows Online within 2 minutes on a clean Windows machine | **Not verified (no Windows here).** Pairing from the command line, then Online within seconds, was run with the real built bundle on Linux against real PostgreSQL and PostgREST. `install.ps1` itself has never been run. |
++| Ping answers in under 5 seconds; agent returns after a restart | Ping: **0.36 s** through the built bundle and **1.1 s** in the in-process test, both with a 1 s poll. **With Realtime this should hold in production; Realtime was not exercised. With polling alone the worst case is the poll interval (30 s).** Restart at boot: **not verified** (WinSW `Automatic` start). |
++| Revoking stops the agent receiving jobs | **Verified**: SQL tests, integration tests and the built bundle (it logs the revocation, stops heartbeats, leaves queued jobs alone, stays running). Takes effect on the next request, not at token expiry. |
++| A tampered update package is rejected | **Verified**: swapped package, edited manifest, wrong key, zip with `../` paths, no `agent.js`, oversize, replayed older manifest. The signature, hash and path checks were broken on purpose and the tests failed each time. Also seen with the built bundle. |
++| No inbound ports | **Verified on Linux**: no code opens a listener (test scans the source) and `ss` shows no listening socket for the running bundle. `check-ports.ps1` is the Windows version and has not been run. |
++| Idle memory under 150 MB | **74 to 88 MB** measured on Linux (Node 22 and 24). Windows may differ. |
++
++### M1: pending (belongs to later milestones or needs the real machine)
++- Print, PDF and WhatsApp handlers: **M2, M7, M11** (the agent only needs a new file and one line in `handlers/index.ts`).
++- Real-machine checks listed under Known issues: the first computer to install on.
++- Signing key rotation: the public key is built into each agent, so a rotation needs a release signed with the old key that carries the new one. Not built.
++- A job-type payload convention for personal data (see Limitations).
++
+ ### M0: pending (belongs to later milestones, not forgotten)
+ - Archive tier retrieval, the 30-day purge of deleted files, cleanup of uploads never confirmed, content-type sniffing of uploads, audit-log retention: **M13**.
+ - Push and WhatsApp/email delivery of queued notifications (rows are already queued per enabled channel): **M11, M12**; push with the Android app: **M4**.
+@@ -60,6 +84,19 @@ Update this file at the end of every session. Keep it short and factual.
+ | 2026-12-06 | M0 | Added `core.notification_channels` and `staff.must_change_password`; `notifications.staff_id` is the recipient. | The spec says channel configuration is a table; first-login password change needs a flag. |
+ | 2026-12-06 | M0 | `staff`, `roles`, `permissions`, `modules` and `branches` have no `branch_id` (a person or definition spans branches). Every table holding branch data does: files, events, audit_log, notifications, settings, user_permissions, branch_modules, staff_branch_assignments. | A person can belong to two branches. |
+ | 2026-12-06 | M0 | Settings are school-wide in the screen; the table already supports a per-branch override. | Keeps M0 small; `get_setting(key, branch)` already prefers the override. |
++| 2026-12-09 | M1 | An agent signs in as its **own Supabase Auth user** (made by `agent-register`) instead of a custom `role=agent` JWT. The database maps `auth.uid()` to an active agent row (`current_agent_id()`). `agent_id` and `branch_id` are also in `app_metadata`. | A `role=agent` claim needs a Postgres role plus signing with the project's JWT secret, which Edge Functions do not receive and which new Supabase projects no longer use by default. Tokens issued by Supabase Auth work with RLS and Realtime unchanged. Not verified against real Supabase. |
++| 2026-12-09 | M1 | Revocation is checked **in the database on every request**, not just when the token expires. `agent-auth` also locks the Auth login of a revoked agent. | A token lives about an hour; revoke must be immediate. |
++| 2026-12-09 | M1 | M0's reference-table policies that allowed any signed-in login (`roles`, `permissions`, `role_permissions`, `modules`, `notification_channels`, `settings`) now also require a staff row. | An agent is a signed-in login without a staff row and must read none of them. Staff are unaffected (web and Worker integration tests still pass). |
++| 2026-12-09 | M1 | `core.agents` plus a separate `core.agent_status` for heartbeats, instead of the plan's `print.agents` with heartbeat columns. Agents and jobs are written only through functions; direct writes are revoked. | General (`core.`), as the milestone allows. Heartbeats every minute would flood the audit log if they updated an audited row. |
++| 2026-12-09 | M1 | Pairing code: 10 characters from a 32-letter alphabet without 0/O/1/I (about 50 bits), shown `XXXXX-XXXXX`, only its SHA-256 stored, single use, 15 minutes (a setting). Wrong, used and expired codes get the same answer. | Easy to read aloud and type. No rate limiting beyond the entropy and the short life; add one if the endpoint is ever attacked. |
++| 2026-12-09 | M1 | Job rules live in the database: time limit per job, `max_attempts`, retries wait 30 s, 60 s, 2 min (max 5 min), jobs past their limit are reclaimed by whichever agent next claims or reports, cancel is immediate for queued jobs and a request for running ones. | One place to get it right for every future job type. |
++| 2026-12-09 | M1 | Realtime is only a **hint** to look now; polling every 30 s always runs. One job at a time per agent. | A missed or blocked event costs seconds, never a job. Printing is sequential. |
++| 2026-12-09 | M1 | Updates: Ed25519 signature over the exact bytes of `latest.json`; the package's SHA-256 and size are inside it; only strictly higher plain `x.y.z` versions install; packages unpack to a scratch folder with path and size limits; new version starts on trial and rolls back after 3 failed starts; the previous version is kept. | Tampered or replayed packages are refused; a bad release cannot strand a school computer. |
++| 2026-12-09 | M1 | Program in `Program Files` (read-only to the service); settings, logs, releases and the DPAPI credential in `ProgramData`. The launcher (`launcher.cjs`) is never auto-updated; only `agent.js` is. Updating Node needs a reinstall. | The service account can write the releases it runs, so the signature is the protection; the part that checks it cannot be replaced by an update. |
++| 2026-12-09 | M1 | Service wrapper is **WinSW 2.12.0** (checksum pinned in `install.ps1` and the workflow), not NSSM or node-windows. The account is set with `sc.exe` (default LocalService). Node 24 for Windows ships in the bundle. | NSSM's site is unreliable; node-windows needs native files in the bundle; WinSW is one file on GitHub. Built-in account names are the part least likely to depend on WinSW's XML. |
++| 2026-12-09 | M1 | DPAPI is called through PowerShell with the secret on stdin, machine scope. | No native module to bundle; the installer (administrator) and the service account can both decrypt. Any local administrator can too. |
++| 2026-12-09 | M1 | Release files are in a **public-read R2 bucket** used for nothing else; manifests are `no-cache`. | Agents hold no R2 keys; everything is verified by signature, so being public leaks nothing secret. |
++| 2026-12-09 | M1 | `agent-auth` keeps one Auth session per agent (`signOut(token, 'others')` after each sign-in). | Hourly sign-ins would otherwise pile up in `auth.sessions`. |
+ 
+ ## Open questions for the school
+ 1. **Real latitude, longitude and geofence radius** for each branch (enter them under Branches). Needed for M3.
+@@ -69,15 +106,18 @@ Update this file at the end of every session. Keep it short and factual.
+ 5. **Who is the first IT Admin** (name and email)?
+ 6. **If someone forgets their password**, should IT Admin reset it (needs a small "reset password" action, not built yet) or should they get an email link (needs the SMTP mailbox)?
+ 7. Do you want your own address for the files Worker (for example `files.nkps.in`) instead of the free `workers.dev` one?
++8. **Agent release bucket (M1):** create an R2 bucket with public read for signed agent releases and tell me its public address (it becomes `-ReleaseBaseUrl`). OK to use the free `r2.dev` address, or do you want your own (for example `releases.nkps.in`)?
++9. **Who keeps the agent signing key (M1)?** It is made once with `pnpm --filter @nkps/agent keygen`; the private half goes in a GitHub secret and a safe copy offline.
++10. **Which computer in each branch** will run the agent, and is printing done from that computer? (Decides LocalService or LocalSystem, see `docs/AGENT.md`.)
+ 
+ ## How to run and test
+-Needs Node 20+ and pnpm 9 (`npm i -g pnpm@9`).
++Needs Node 22+ (the agent is also tested on 24) and pnpm 9 (`npm i -g pnpm@9`).
+ 
+ ```bash
+ pnpm install
+ pnpm lint            # ESLint, Prettier, typography check
+ pnpm typecheck
+-pnpm test            # unit and component tests (121)
++pnpm test            # unit and component tests (245)
+ pnpm build           # needs VITE_* variables, see .env.example
+ ```
+ 
+@@ -85,8 +125,8 @@ Database tests need a throwaway PostgreSQL 16 (not your real Supabase):
+ 
+ ```bash
+ export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+-scripts/db/test.sh                        # migrations on an empty DB, "no table without RLS", RLS tests (116 checks)
+-POSTGREST_BIN=/path/to/postgrest scripts/db/integration.sh    # real PostgREST: web API code + Worker (33 tests)
++scripts/db/test.sh                        # migrations on an empty DB, "no table without RLS", RLS tests (242 checks)
++POSTGREST_BIN=/path/to/postgrest scripts/db/integration.sh    # real PostgREST: web API code, Worker and Local Agent, including the built agent as its own process (61 tests; needs psql and iproute2's ss)
+ scripts/e2e/run.sh                        # optional real-browser check at 360 px and desktop (62 checks); first run: cd scripts/e2e && npm install
+ ```
+ 
+@@ -117,3 +157,20 @@ Environment variables are listed in `.env.example`; production values go in GitH
+ - The migrations' seed rows write about 190 audit entries with "System" as the actor. Harmless.
+ - Free Supabase projects pause when idle; the daily keep-awake workflow depends on GitHub, which switches scheduled workflows off after 60 days without repository activity.
+ - The swap during a web deploy leaves a gap of a second or two.
++
++**M1: not verified against the real thing.** Each has a stand-in that is named.
++- **Windows, all of it.** `install.ps1`, `uninstall.ps1`, `check-ports.ps1`, the WinSW service definition, `sc.exe` account change, folder permissions with `icacls`, starting at boot, restart after a crash, and DPAPI through PowerShell were written carefully but **never run** (no Windows here; PowerShell is not even installed, so the scripts were only checked for balanced brackets). The logic they call (`register`, `run`, `check-update`) is exercised on Linux through the real built bundle, with a plain-text secret store switched on for tests. **First real install: expect small fixes.**
++- **Supabase Auth.** `createUser`, `signInWithPassword`, `signOut(.., 'others')` and `ban_duration` in the Edge Functions are type-checked against the real library (Deno) but were never run. The end-to-end test replaces only Auth with a stand-in that checks the credential and signs a token; the functions' own handler code ran unchanged.
++- **Realtime.** Not exercised. The "ping in under 5 seconds" criterion depends on it in production; the tests used a 1 s poll. If Realtime is blocked or fails, jobs still start within 30 s. Check with `docs/DEPLOY.md` section 9 style steps: send a ping and time it.
++- **Edge Function deploy.** `functions deploy` with the shared `_shared` folder and `--use-api` was never tried. If bundling does not pick up `../_shared/agent-logic.ts`, move that file into each function folder.
++- **Release workflow.** Never run. The signing, packing and verifying tooling was run locally with a throwaway key and dummy runtime files; the Node download with checksum, the WinSW checksum step and `wrangler r2 object put` were not. The WinSW checksum in the workflow and installer is the real one of the v2.12.0 file downloaded here.
++- **The Agents screen in a real browser**, at 360 px or any size (no Chromium here). Its data layer and helpers have tests; the page reuses the table and modal components that were checked at 360 px in M0.
++- **Memory on Windows.** 74 to 88 MB was measured on Linux.
++
++**M1 limitations**
++- Staff with `core.agents.view` can read job payloads and results. Later job types must put ids, not personal details, in payloads where possible.
++- `agent-register` has no rate limit beyond the code's 50 bits and 15-minute life. It is a public URL.
++- One job at a time per agent. Cancel works for handlers that watch their abort signal.
++- Revoking leaves the Windows service installed (it idles and logs "revoked"); uninstall it by hand.
++- If the signing key is lost or leaks there is no automated recovery (see pending).
++- The agent's own log and WinSW's wrapper log both receive its console output; both are size-limited.
+-- 
+2.43.0
+

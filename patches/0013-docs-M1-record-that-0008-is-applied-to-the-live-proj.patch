@@ -1,0 +1,38 @@
+From 9ce79a4ecd95d15795f897272b1e49c2d59e8bb7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 20:40:32 +0000
+Subject: [PATCH 13/13] docs(M1): record that 0008 is applied to the live
+ project, with the checks made
+
+---
+ docs/PROGRESS.md | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/docs/PROGRESS.md b/docs/PROGRESS.md
+index 833a66b..d514824 100644
+--- a/docs/PROGRESS.md
++++ b/docs/PROGRESS.md
+@@ -6,7 +6,7 @@ Update this file at the end of every session. Keep it short and factual.
+ | Milestone | Status | Last updated | Notes |
+ |---|---|---|---|
+ | M0 Foundation | **built and tested locally; not yet deployed** | 2026-12-06 | All acceptance items are built and tested here. The live checks need the real Supabase, Cloudflare and Hostinger accounts: follow `docs/DEPLOY.md`, then `docs/DEPLOY.md` section 9. See "Not verified" under Known issues. |
+-| M1 Local Agent skeleton | **built and tested locally; Windows install not verified** | 2026-12-09 | Database, Edge Functions, agent, updater, admin screen, installer scripts and release workflow are built. Everything that can run on Linux was run (see below). The Windows installer, the service, DPAPI, Supabase Auth and Realtime have not been exercised: see "M1: not verified" under Known issues and `docs/AGENT.md`. |
++| M1 Local Agent skeleton | **built and tested locally; Windows install not verified** | 2026-12-09 | Database, Edge Functions, agent, updater, admin screen, installer scripts and release workflow are built. Everything that can run on Linux was run (see below). The Windows installer, the service, DPAPI, Supabase Auth and Realtime have not been exercised: see "M1: not verified" under Known issues and `docs/AGENT.md`. **Migration `0008` is applied to the live Supabase project** (2026-12-09, see "M1: live database"). The Edge Functions, web screen and agent release are not deployed yet. |
+ | M2 Print Service | not started | | |
+ | M3 Attendance (web and rules) | not started | | |
+ | M4 Android app and Attendance | not started | | |
+@@ -48,6 +48,11 @@ Update this file at the end of every session. Keep it short and factual.
+ | No inbound ports | **Verified on Linux**: no code opens a listener (test scans the source) and `ss` shows no listening socket for the running bundle. `check-ports.ps1` is the Windows version and has not been run. |
+ | Idle memory under 150 MB | **74 to 88 MB** measured on Linux (Node 22 and 24). Windows may differ. |
+ 
++### M1: live database (applied 2026-12-09 through the Supabase connector)
++- `0008_agents.sql` was applied byte for byte (SHA-256 `819255f3...`) to project `klhxwkpdppsfvuqkmqdo` after a read-only look showed none of its objects existed. The connector records new migrations with a timestamp version; the row was renamed to `0008` so the next `supabase db push` sees nothing to do.
++- Checked on the live project afterwards: 20 new functions, none callable by `anon` or PUBLIC, the 12 portal and agent ones callable by signed-in users, 8 internal or service-role only; all 19 `core` tables have RLS; `core.agent_jobs` is in the Realtime publication; the 2 permissions and 7 settings exist; no agents yet. As a real staff member: 6 roles, 66 permissions, 7 modules, 17 settings and `my_access()` all still work; a login without a staff row sees none of them (done in a rolled-back transaction).
++- Supabase security advisor (all warnings, none critical, none caused by `0008`): `public.rls_auto_enable()` is executable by `anon` (not from our migrations; review it in the dashboard); leaked-password protection is off (an Auth setting, may need a paid plan); `public.keep_alive` has a mutable search path (M0, trivial); the 40 "signed-in users can execute SECURITY DEFINER function" notes are the design: every such function checks the caller itself, and CI proves nothing is open to `anon`.
++
+ ### M1: pending (belongs to later milestones or needs the real machine)
+ - Print, PDF and WhatsApp handlers: **M2, M7, M11** (the agent only needs a new file and one line in `handlers/index.ts`).
+ - Real-machine checks listed under Known issues: the first computer to install on.
+-- 
+2.43.0
+
