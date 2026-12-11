@@ -1,15 +1,19 @@
 name: Release Local Agent (manual or tag)
-# Builds the agent, signs the release manifest, publishes the auto-update files to the release bucket, and attaches the
-# first-install bundle (with Node and the service wrapper) to a GitHub release.
+# Builds the agent, signs the release manifest, then in separate jobs:
+#   github-release  attaches the install bundle to a GitHub release (needs nothing from Cloudflare)
+#   installer       builds the one-file Windows setup program on a Windows runner and attaches it to that release
+#   publish-updates uploads the signed auto-update files to the R2 bucket the agents look at
+# Because they are separate, a Cloudflare problem never blocks the release or the installer.
 #
 # One-time setup (see docs/AGENT.md):
 #   1. pnpm --filter @nkps/agent keygen   -> commit the PUBLIC key as agent/release-public-key.txt
 #   2. GitHub secrets: AGENT_SIGNING_KEY (the private key), CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 #   3. GitHub variable: AGENT_RELEASE_BUCKET (an R2 bucket with public read, used only for these signed files)
-#   4. GitHub variables for the one-file Windows installer (they are public values, built into it):
+#   4. GitHub variables for the one-file Windows installer (public values, built into it):
 #        NKPS_SUPABASE_URL, NKPS_SUPABASE_ANON_KEY, AGENT_RELEASE_BASE_URL (public address of the bucket plus /agent)
 #
-# Bump "version" in agent/package.json first: agents only install a version higher than the one they run.
+# Start it: Actions, "Release Local Agent", Run workflow (branch main). Or push a tag named agent-v<version>.
+# Raise "version" in agent/package.json first: agents only install a version higher than the one they run.
 on:
   workflow_dispatch:
   push:
@@ -19,7 +23,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     environment: production
     env:
@@ -33,11 +37,21 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
 
-      - name: The release key must be in place
+      - name: The signing key must be set and must match the public key in the repo
+        env:
+          AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
         run: |
           key="$(tr -d '[:space:]' < agent/release-public-key.txt 2>/dev/null || true)"
           [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "agent/release-public-key.txt is missing or not a valid key. Run: pnpm --filter @nkps/agent keygen"; exit 1; }
-          [ -n "${{ secrets.AGENT_SIGNING_KEY }}" ] || { echo "Secret AGENT_SIGNING_KEY is not set."; exit 1; }
+          [ -n "$AGENT_SIGNING_KEY" ] || { echo "The secret AGENT_SIGNING_KEY is not set."; exit 1; }
+          # A private key that does not belong to the committed public key would make every agent refuse every update.
+          node -e "
+            const c = require('crypto');
+            const raw = c.createPublicKey(c.createPrivateKey(process.env.AGENT_SIGNING_KEY)).export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
+            const pub = require('fs').readFileSync('agent/release-public-key.txt', 'utf8').trim();
+            if (raw !== pub) { console.error('AGENT_SIGNING_KEY does not match agent/release-public-key.txt. Use the pair printed by the same keygen run.'); process.exit(1); }
+            console.log('signing key matches the committed public key');
+          "
 
       - name: Test
         run: pnpm --filter @nkps/agent typecheck && pnpm --filter @nkps/agent test
@@ -61,40 +75,36 @@ jobs:
           AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
         run: pnpm --filter @nkps/agent release --out "$PWD/agent/dist/publish" --runtime-dir /tmp/runtime
 
-      - name: Keep the install bundle for the Windows installer job
+      - name: Keep the signed files for the next jobs
         uses: actions/upload-artifact@v4
         with:
-          name: install-bundle
-          path: agent/dist/publish/nkps-agent-*-win-x64.zip
+          name: publish
+          path: agent/dist/publish
           if-no-files-found: error
 
-      - name: Publish the update files (package first, manifest last)
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          BUCKET: ${{ vars.AGENT_RELEASE_BUCKET }}
+  github-release:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: publish
+          path: publish
+      - name: Create the release and attach the install bundle
         run: |
-          cd agent/dist/publish
-          # The packages never change once published; the two manifest files must never be served from a stale cache.
-          for f in nkps-agent-app-*.zip; do
-            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --cache-control "public, max-age=31536000, immutable" --remote
-          done
-          for f in latest.json.sig latest.json; do
-            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --cache-control "no-cache" --remote
-          done
+          version="$(node -p "require('./publish/latest.json').version")"
+          bundle="publish/nkps-agent-$version-win-x64.zip"
+          [ -f "$bundle" ] || { echo "Missing $bundle"; ls publish; exit 1; }
+          gh release create "agent-v$version" --target "${{ github.sha }}" --title "Local Agent $version" \
+            --notes "Signed release. Windows setup program: NKPS-Agent-Setup-$version.exe (added a few minutes after this release appears). The zip is the same thing for installing by hand with PowerShell." "$bundle" \
+            || gh release upload "agent-v$version" "$bundle" --clobber
 
-      - name: Attach the first-install bundle to a GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version="$(node -p "require('./agent/package.json').version")"
-          gh release create "agent-v$version" --title "Local Agent $version" --notes "Signed release. Install with install.ps1 (see README.txt inside)." \
-            "agent/dist/publish/nkps-agent-$version-win-x64.zip" 2>/dev/null \
-            || gh release upload "agent-v$version" "agent/dist/publish/nkps-agent-$version-win-x64.zip" --clobber
-
-  # The one-file setup program (NKPS-Agent-Setup-<version>.exe). Built on Windows because Inno Setup is a Windows tool.
   installer:
-    needs: release
+    needs: github-release
     runs-on: windows-latest
     environment: production
     steps:
@@ -102,8 +112,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: install-bundle
-          path: bundle
+          name: publish
+          path: publish
 
       - name: The values built into the installer must be set
         shell: pwsh
@@ -118,7 +128,8 @@ jobs:
       - name: Unpack the bundle
         shell: pwsh
         run: |
-          $zip = Get-ChildItem bundle -Filter 'nkps-agent-*-win-x64.zip' | Select-Object -First 1
+          $zip = Get-ChildItem publish -Filter 'nkps-agent-*-win-x64.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'The install bundle is missing from the build.' }
           Expand-Archive -Path $zip.FullName -DestinationPath unpacked
           if (-not (Test-Path unpacked\NKPS-Agent\install.ps1)) { throw 'The bundle does not look right.' }
 
@@ -144,6 +155,34 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $version = (Get-Content agent/package.json -Raw | ConvertFrom-Json).version
           gh release upload "agent-v$version" "out\NKPS-Agent-Setup-$version.exe" --clobber
+
+  publish-updates:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with:
+          name: publish
+          path: publish
+      - name: Publish the update files (package first, manifest last)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BUCKET: ${{ vars.AGENT_RELEASE_BUCKET }}
+        run: |
+          [ -n "$BUCKET" ] || { echo "Set the repository variable AGENT_RELEASE_BUCKET."; exit 1; }
+          cd publish
+          # The packages never change once published; the two manifest files must never be served from a stale cache.
+          for f in nkps-agent-app-*.zip; do
+            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --cache-control "public, max-age=31536000, immutable" --remote
+          done
+          for f in latest.json.sig latest.json; do
+            npx --yes wrangler@4 r2 object put "$BUCKET/agent/$f" --file "$f" --cache-control "no-cache" --remote
+          done
