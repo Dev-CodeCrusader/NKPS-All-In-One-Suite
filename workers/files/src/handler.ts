@@ -105,6 +105,16 @@ async function presign(
   return signed.url;
 }
 
+/** A harmless call that needs only the Worker's own key: is the address right and is SUPABASE_ANON_KEY accepted? */
+async function keyCheck(env: Env, fetchImpl: FetchLike): Promise<number> {
+  const res = await fetchImpl(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/keep_alive`, {
+    method: 'POST',
+    headers: { apikey: env.SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  return res.status;
+}
+
 /** Setup mistakes IT Admin can fix, named by setting (never by value). Null when everything needed is present. */
 export function configProblem(env: Env): string | null {
   const required = [
@@ -124,28 +134,61 @@ export function configProblem(env: Env): string | null {
   return null;
 }
 
-/** Turn a Supabase error answer into one short technical line with the likely fix. Contains no keys or tokens. */
-export async function describeUpstream(res: Response, host: string): Promise<string> {
-  let code: string | undefined;
-  let message: string | undefined;
+/** What Supabase said, in one short safe line: its own words where it sent JSON, or a trimmed snippet of plain text. */
+async function upstreamWords(res: Response): Promise<{ code?: string; message?: string }> {
+  const text = await res.text().catch(() => '');
   try {
-    const body = (await res.json()) as { code?: string; message?: string };
-    code = typeof body.code === 'string' ? body.code : undefined;
-    message = typeof body.message === 'string' ? body.message.slice(0, 160) : undefined;
+    const body = JSON.parse(text) as Record<string, unknown>;
+    const pick = (...keys: string[]) => {
+      for (const k of keys) if (typeof body[k] === 'string' && body[k]) return String(body[k]).slice(0, 160);
+      return undefined;
+    };
+    const code =
+      pick('code', 'error_code') ?? (typeof body.code === 'number' ? String(body.code) : undefined);
+    const message = pick('message', 'msg', 'error_description', 'error', 'hint');
+    if (code || message) return { code, message };
   } catch {
     /* not JSON */
   }
+  const plain = text
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+  return { message: plain ? `(not JSON) ${plain}` : '(empty reply)' };
+}
+
+/**
+ * Turn a Supabase error answer into one short technical line with the likely fix. Contains no keys or tokens.
+ * A second, harmless call to the public keep_alive function tells us whether the address and key work at all.
+ */
+export async function describeUpstream(
+  res: Response,
+  host: string,
+  probe?: () => Promise<number | null>,
+): Promise<string> {
+  const { code, message } = await upstreamWords(res);
   const said = `Supabase (${host}) answered ${res.status}${code ? ` ${code}` : ''}${message ? `: ${message}` : ''}.`;
+  let hint = '';
   if (code === 'PGRST106' || res.status === 406) {
-    return `${said} The core schema is not exposed. In Supabase: Project Settings, API, Exposed schemas, add core.`;
+    hint = ' The core schema is not exposed. In Supabase: Project Settings, API, Exposed schemas, add core.';
+  } else if (code === 'PGRST202') {
+    hint = ' The database function is missing. Apply the database migrations (0005_file_service.sql).';
+  } else if (res.status === 404 && !code) {
+    hint =
+      ' No Supabase project answers at that address. Check SUPABASE_URL in wrangler.toml, then run: wrangler deploy';
   }
-  if (code === 'PGRST202') {
-    return `${said} The database function is missing. Apply the database migrations (0005_file_service.sql).`;
+  let keyNote = '';
+  if (probe && !hint) {
+    const status = await probe().catch(() => null);
+    keyNote =
+      status === null
+        ? ' Key check: could not reach Supabase.'
+        : status === 200
+          ? ' Key check: the Worker’s address and key are accepted, so the problem is in the permission call itself.'
+          : ` Key check: a simple public call with the Worker’s key answered ${status}, so the address or SUPABASE_ANON_KEY is wrong.`;
   }
-  if (res.status === 404 && !code) {
-    return `${said} No Supabase project answers at that address. Check SUPABASE_URL in wrangler.toml, then run: wrangler deploy`;
-  }
-  return said;
+  return `${said}${hint}${keyNote}`;
 }
 
 const SET_UP_WRONG = 'The file service is not set up correctly. IT Admin: see the technical detail.';
@@ -226,7 +269,10 @@ export async function handleRequest(
   }
   if (!authRes.ok) {
     return json(
-      { error: 'Could not check access. Try again.', detail: await describeUpstream(authRes, supabaseHost) },
+      {
+        error: 'Could not check access. Try again.',
+        detail: await describeUpstream(authRes, supabaseHost, () => keyCheck(env, fetchImpl)),
+      },
       502,
       cors,
     );

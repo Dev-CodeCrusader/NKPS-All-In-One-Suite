@@ -291,4 +291,56 @@ describe('setup mistakes are named, not hidden', () => {
       expect(JSON.stringify(await res.json())).not.toMatch(/user-jwt|anon-key|AKIATEST/);
     }
   });
+
+  describe('a bare 400 (what the school actually saw)', () => {
+    it('shows Supabase’s own words when it sends plain text', async () => {
+      const f = vi.fn(async () => new Response('Bad Request', { status: 400 }));
+      const body = await detailOf(await run({}, f).promise);
+      expect(body.detail).toContain('answered 400');
+      expect(body.detail).toContain('(not JSON) Bad Request');
+    });
+    it('says so when the reply is empty', async () => {
+      const f = vi.fn(async () => new Response(null, { status: 400 }));
+      expect((await detailOf(await run({}, f).promise)).detail).toContain('(empty reply)');
+    });
+    it('reads Supabase’s other JSON shapes (msg, error_description)', async () => {
+      const f = vi.fn(async () =>
+        reply({ error_code: 'bad_jwt', msg: 'invalid JWT: token is malformed' }, 400),
+      );
+      const d = (await detailOf(await run({}, f).promise)).detail;
+      expect(d).toContain('bad_jwt');
+      expect(d).toContain('token is malformed');
+    });
+    it('then checks the Worker’s own key with a harmless public call, and says what it found', async () => {
+      const f = vi.fn(async (input: Request | string, _init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.url;
+        return url.includes('keep_alive')
+          ? reply('"2026-12-09"', 200)
+          : new Response('Bad Request', { status: 400 });
+      });
+      const d = (await detailOf(await run({}, f).promise)).detail;
+      expect(d).toContain('address and key are accepted');
+      const probe = f.mock.calls.find((c) => String(c[0]).includes('keep_alive'))!;
+      const headers = (probe[1] as RequestInit).headers as Record<string, string>;
+      expect(Object.keys(headers).sort()).toEqual(['Content-Type', 'apikey']); // only the Worker's own key: never the person's token
+    });
+    it('blames the key when even the public call is refused', async () => {
+      const g = vi.fn(async (input: Request | string) => {
+        const url = typeof input === 'string' ? input : input.url;
+        return url.includes('keep_alive')
+          ? new Response('Invalid API key', { status: 401 })
+          : new Response('Bad Request', { status: 400 });
+      });
+      expect((await detailOf(await run({}, g).promise)).detail).toContain('SUPABASE_ANON_KEY is wrong');
+    });
+    it('does not crash if the check itself cannot connect', async () => {
+      let n = 0;
+      const f = vi.fn(async () => {
+        n += 1;
+        if (n === 1) return new Response('Bad Request', { status: 400 });
+        throw new TypeError('fetch failed');
+      });
+      expect((await detailOf(await run({}, f).promise)).detail).toContain('could not reach Supabase');
+    });
+  });
 });
