@@ -64,7 +64,7 @@ async function rpc(
   return fetchImpl(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/${fn}`, {
     method: 'POST',
     headers: {
-      apikey: env.SUPABASE_ANON_KEY,
+      apikey: inspectKey(env.SUPABASE_ANON_KEY).cleaned,
       Authorization: `Bearer ${token}`, // the USER's token: RLS and permissions decide
       'Content-Type': 'application/json',
       'Content-Profile': 'core',
@@ -105,11 +105,52 @@ async function presign(
   return signed.url;
 }
 
+export type KeyKind = 'anon-jwt' | 'service-role-jwt' | 'publishable' | 'secret-key' | 'unrecognised';
+
+/**
+ * Looks at the saved Supabase key and says what KIND it is and how long, never what it says. Also cleans the usual
+ * paste mistakes (spaces, line breaks, quote marks around the key).
+ */
+export function inspectKey(raw: string | undefined): {
+  kind: KeyKind;
+  length: number;
+  cleaned: string;
+  summary: string;
+} {
+  const cleaned = (raw ?? '')
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .trim();
+  const length = cleaned.length;
+  const done = (kind: KeyKind, what: string) => ({
+    kind,
+    length,
+    cleaned,
+    summary: `${what} of ${length} characters`,
+  });
+  if (/^sb_publishable_[A-Za-z0-9_-]+$/.test(cleaned)) return done('publishable', 'a publishable key');
+  if (/^sb_secret_/.test(cleaned)) return done('secret-key', 'a SECRET key');
+  const parts = cleaned.split('.');
+  if (parts.length === 3 && parts.every((p) => /^[A-Za-z0-9_-]+$/.test(p))) {
+    try {
+      const json = JSON.parse(atob((parts[1] as string).replace(/-/g, '+').replace(/_/g, '/'))) as {
+        role?: string;
+      };
+      if (json.role === 'anon') return done('anon-jwt', 'an anon (legacy JWT) key');
+      if (json.role === 'service_role') return done('service-role-jwt', 'a SERVICE_ROLE key');
+      return done('unrecognised', `a JWT with role “${String(json.role).slice(0, 20)}”`);
+    } catch {
+      return done('unrecognised', 'text shaped like a JWT that cannot be read');
+    }
+  }
+  return done('unrecognised', 'text that is not a Supabase key');
+}
+
 /** A harmless call that needs only the Worker's own key: is the address right and is SUPABASE_ANON_KEY accepted? */
 async function keyCheck(env: Env, fetchImpl: FetchLike): Promise<number> {
   const res = await fetchImpl(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/keep_alive`, {
     method: 'POST',
-    headers: { apikey: env.SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+    headers: { apikey: inspectKey(env.SUPABASE_ANON_KEY).cleaned, 'Content-Type': 'application/json' },
     body: '{}',
   });
   return res.status;
@@ -130,6 +171,10 @@ export function configProblem(env: Env): string | null {
   }
   if (/YOUR-PROJECT-REF/i.test(env.SUPABASE_URL)) {
     return 'SUPABASE_URL in workers/files/wrangler.toml is still the placeholder. Put your real Supabase Project URL there, then run: wrangler deploy';
+  }
+  const key = inspectKey(env.SUPABASE_ANON_KEY);
+  if (key.kind === 'service-role-jwt' || key.kind === 'secret-key') {
+    return `SUPABASE_ANON_KEY holds ${key.summary}. That key bypasses all security and must never be in the Worker. Save the anon public key instead: wrangler secret put SUPABASE_ANON_KEY`;
   }
   return null;
 }
@@ -166,6 +211,7 @@ export async function describeUpstream(
   res: Response,
   host: string,
   probe?: () => Promise<number | null>,
+  keyInfo?: string,
 ): Promise<string> {
   const { code, message } = await upstreamWords(res);
   const said = `Supabase (${host}) answered ${res.status}${code ? ` ${code}` : ''}${message ? `: ${message}` : ''}.`;
@@ -188,7 +234,7 @@ export async function describeUpstream(
           ? ' Key check: the Worker’s address and key are accepted, so the problem is in the permission call itself.'
           : ` Key check: a simple public call with the Worker’s key answered ${status}, so the address or SUPABASE_ANON_KEY is wrong.`;
   }
-  return `${said}${hint}${keyNote}`;
+  return `${said}${hint}${keyNote}${keyInfo ? ` The key saved in the Worker is ${keyInfo}.` : ''}`;
 }
 
 const SET_UP_WRONG = 'The file service is not set up correctly. IT Admin: see the technical detail.';
@@ -271,7 +317,12 @@ export async function handleRequest(
     return json(
       {
         error: 'Could not check access. Try again.',
-        detail: await describeUpstream(authRes, supabaseHost, () => keyCheck(env, fetchImpl)),
+        detail: await describeUpstream(
+          authRes,
+          supabaseHost,
+          () => keyCheck(env, fetchImpl),
+          inspectKey(env.SUPABASE_ANON_KEY).summary,
+        ),
       },
       502,
       cors,

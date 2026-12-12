@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { clampTtl, handleRequest, type Env } from './handler';
+import { clampTtl, handleRequest, inspectKey, type Env } from './handler';
 
 const env: Env = {
   SUPABASE_URL: 'https://proj.supabase.co',
@@ -342,5 +342,75 @@ describe('setup mistakes are named, not hidden', () => {
       });
       expect((await detailOf(await run({}, f).promise)).detail).toContain('could not reach Supabase');
     });
+  });
+});
+
+describe('the Supabase key saved in the Worker', () => {
+  const b64 = (o: unknown) =>
+    btoa(JSON.stringify(o)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  const jwt = (role: string) =>
+    `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ role, iss: 'supabase', ref: 'abc' })}.c2lnbmF0dXJlLXRlc3QtMTIzNDU2`;
+  const send = (
+    key: string,
+    fetchImpl = vi.fn(async (_i: Request | string, _init?: RequestInit) => reply(ok)),
+  ) =>
+    handleRequest(
+      new Request('https://files.example/upload-url', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer user-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: FILE }),
+      }),
+      { ...env, SUPABASE_ANON_KEY: key },
+      fetchImpl as never,
+    );
+
+  it('recognises each kind of key by shape, and reports only its kind and length', () => {
+    const anon = jwt('anon');
+    expect(inspectKey(anon)).toMatchObject({ kind: 'anon-jwt', length: anon.length });
+    expect(inspectKey(jwt('service_role')).kind).toBe('service-role-jwt');
+    expect(inspectKey('sb_publishable_AbC123_x-y').kind).toBe('publishable');
+    expect(inspectKey('sb_secret_abcdef').kind).toBe('secret-key');
+    expect(inspectKey('hello world').kind).toBe('unrecognised');
+    expect(inspectKey(undefined).length).toBe(0);
+    for (const k of [anon, jwt('service_role'), 'sb_secret_abcdef'])
+      expect(inspectKey(k).summary).not.toContain(k.slice(10, 30));
+  });
+  it('cleans the usual paste mistakes before using the key', () => {
+    const anon = jwt('anon');
+    for (const messy of [`  ${anon}\r\n`, `"${anon}"`, `'${anon}'`, ` "${anon}" \n`])
+      expect(inspectKey(messy).cleaned).toBe(anon);
+  });
+  it('sends the cleaned key to Supabase, not the messy one', async () => {
+    const anon = jwt('anon');
+    const f = vi.fn(async (_i: Request | string, _init?: RequestInit) => reply(ok));
+    await send(`"${anon}"\n`, f);
+    const headers = (f.mock.calls[0]![1] as RequestInit).headers as Record<string, string>;
+    expect(headers.apikey).toBe(anon);
+  });
+  it('refuses to run with a service_role or secret key, and never prints it', async () => {
+    for (const key of [jwt('service_role'), 'sb_secret_abcdefghijklmnop']) {
+      const f = vi.fn(async (_i: Request | string, _init?: RequestInit) => reply(ok));
+      const res = await send(key, f);
+      const text = JSON.stringify(await res.json());
+      expect(res.status).toBe(500);
+      expect(text).toMatch(/SERVICE_ROLE|SECRET/);
+      expect(text).toContain('anon public key');
+      expect(text).not.toContain(key.slice(8, 30));
+      expect(f).not.toHaveBeenCalled();
+    }
+  });
+  it('tells IT Admin what kind of key is saved when Supabase gives an empty 400', async () => {
+    const f = vi.fn(async (_i: Request | string, _init?: RequestInit) => new Response(null, { status: 400 }));
+    const res = await send('not-a-key!!', f);
+    const body = (await res.json()) as { detail: string };
+    expect(body.detail).toContain('(empty reply)');
+    expect(body.detail).toContain('text that is not a Supabase key of 11 characters');
+    expect(body.detail).not.toContain('not-a-key');
+  });
+  it('a key pasted twice is spotted by its length', async () => {
+    const anon = jwt('anon');
+    const f = vi.fn(async (_i: Request | string, _init?: RequestInit) => new Response(null, { status: 400 }));
+    const body = (await (await send(anon + anon, f)).json()) as { detail: string };
+    expect(body.detail).toContain(`of ${(anon + anon).length} characters`);
   });
 });
